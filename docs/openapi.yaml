@@ -1722,6 +1722,8 @@ components:
         - dev_server_slow_start
         - dev_server_heavier
         - production_slower
+        - disk_bound_load
+        - spotlight_indexing
     TraceResource:
       type: object
       description: The resource attributes kept from a service's spans

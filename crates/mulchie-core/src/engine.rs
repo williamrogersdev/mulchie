@@ -54,6 +54,8 @@ mod updates_glue;
 #[path = "engine_issues.rs"]
 mod issues_glue;
 pub use issues_glue::IssueList;
+#[path = "engine_iowait.rs"]
+mod iowait_glue;
 #[path = "engine_otel.rs"]
 mod otel_glue;
 #[path = "engine_perf.rs"]
@@ -837,6 +839,7 @@ pub struct Engine {
     threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     backoff_ms: Arc<AtomicU64>,
     watch: Arc<Mutex<WatchMem>>,
+    io: Arc<Mutex<iowait_glue::IoMem>>,
     probe: Arc<dyn WatchProbe>,
     /// The port the API serves on, 0 when it does not.
     api_port: Arc<AtomicU64>,
@@ -965,6 +968,7 @@ impl Engine {
             threads: Arc::new(Mutex::new(Vec::new())),
             backoff_ms: Arc::new(AtomicU64::new(1000)),
             watch: Arc::new(Mutex::new(WatchMem::default())),
+            io: Arc::new(Mutex::new(iowait_glue::IoMem::default())),
             probe: Arc::new(watch::SystemProbe),
             api_port: Arc::new(AtomicU64::new(0)),
             config_disk: Arc::new(Mutex::new(config_disk)),
@@ -2092,6 +2096,7 @@ impl Engine {
             let alive: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.start_time)).collect();
             watch::carry_listener_findings(&mut raw, &prev, &|p, s| alive.get(&p) == Some(&s));
         }
+        raw.extend(self.io_findings(&snap, &procs, &samples, uid, &roots, now));
         let (findings, changes) = watch::finalize(raw, &prev, &cfg.watch, now);
         {
             let mut st = lock(&self.state);

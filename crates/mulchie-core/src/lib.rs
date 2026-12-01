@@ -11,6 +11,7 @@ pub mod feedback;
 pub mod git;
 pub mod guard;
 pub mod integrations;
+pub mod iowait;
 pub mod issues;
 pub mod journal;
 pub mod jsonl;

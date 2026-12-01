@@ -6,6 +6,11 @@ All notable changes to Mulchie are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `disk_bound_load`: a load far above the cores while the CPU has room (load 87 on 16 cores at 74% CPU, say) is now reported as a disk queue, with the I/O-heavy processes behind it (`mds_stores`, `mds`, `mdworker`, `fseventsd`, git's `fsmonitor--daemon`). Before, `diagnose` only said "overloaded". The system indexers' CPU is read with `ps`, because the sample cannot read other users' processes.
+- `spotlight_indexing`: Spotlight is busy and still indexes your code roots, `~/.claude`, `~/Library/Developer` or `~/Library/Caches`. The finding lists them and the steps to add them under System Settings › Spotlight › Search Privacy; Mulchie does not change that setting.
+
 ### Fixed
 
 - Dev server findings no longer pile up. The performance worker replaced only build and endpoint findings when it stored them again, so every rebuild added another copy of each `dev_server_slow_start` and `dev_server_heavier` finding: one machine had 11,789 of them for 13 causes, and `diagnose` showed the same one five times. Stored findings now also keep one finding per id.
