@@ -155,9 +155,10 @@ pub fn tool_list() -> Vec<Tool> {
         read(
             "plan_process_action",
             "Plan acting on processes",
-            "Plan an action on one process (pid with signal term/kill/stop/cont, tree=true for its descendants too), on a whole consumer group (group key from get_status or diagnose), or on an agent session (session id from list_sessions: its processes, the agent itself only with include_agent=true), with action quit, force_quit, pause, resume, lower_priority, stop_builds or restart (restart is offered only where the plan says so). Changes nothing. Returns a plan_id, what would happen to each process, and why anything is refused (protected processes, including this agent's own app and terminal, are never acted on). Show the plan to the user; to carry it out, call execute_plan with the plan_id and the approved targets (all ready targets for the whole action). Each process is re-checked by its start time, so a reused pid is skipped.",
+            "Plan an action on one process (pid with signal term/kill/stop/cont, tree=true for its descendants too), on a list of processes (pids with signal), on a whole consumer group (group key from get_status or diagnose), or on an agent session (session id from list_sessions: its processes, the agent itself only with include_agent=true), with action quit, force_quit, pause, resume, lower_priority, stop_builds or restart (restart is offered only where the plan says so). Changes nothing. Returns a plan_id, what would happen to each process, and why anything is refused (protected processes, including this agent's own app and terminal, are never acted on). Show the plan to the user; to carry it out, call execute_plan with the plan_id and the approved targets (all ready targets for the whole action). Each process is re-checked by its start time, so a reused pid is skipped.",
             json!({
                 "pid": { "type": "integer", "minimum": 2, "description": "One process, instead of group" },
+                "pids": { "type": "array", "items": { "type": "integer", "minimum": 2 }, "minItems": 1, "maxItems": 500, "description": "Several processes, each on its own with signal (no descendants): what fsmonitor_sprawl and removed_directory_processes findings offer" },
                 "signal": { "type": "string", "enum": ["term", "kill", "stop", "cont"], "description": "With pid (default term)" },
                 "tree": { "type": "boolean", "description": "With pid: its descendants too, deepest first" },
                 "group": { "type": "string", "description": "A consumer group key, instead of pid" },
@@ -1498,6 +1499,28 @@ pub fn call_tool(cx: &mut Ctx, name: &str, a: &Map<String, Value>) -> ToolResult
             }
             if a.contains_key("include_agent") {
                 return Err("include_agent goes with session".into());
+            }
+            if let Some(pids) = a.get("pids") {
+                if a.contains_key("pid") || a.contains_key("group") || a.contains_key("action") {
+                    return Err("with pids, use signal; pid, group and action do not go with it".into());
+                }
+                if a.contains_key("tree") {
+                    return Err("pids plans each process alone; tree is for pid".into());
+                }
+                let ok = pids.as_array().is_some_and(|v| {
+                    !v.is_empty() && v.len() <= 500 && v.iter().all(|p| p.as_u64().is_some_and(|n| n >= 2))
+                });
+                if !ok {
+                    return Err("pids is a list of 1 to 500 process ids".into());
+                }
+                body.insert("pids".into(), pids.clone());
+                body.insert(
+                    "signal".into(),
+                    a.get("signal").cloned().unwrap_or(json!("term")),
+                );
+                body.insert("caller_pid".into(), json!(std::process::id()));
+                let plan = post("/v1/process/plan", Value::Object(body))?;
+                return Ok(present_process(cx.plans, plan, cx.read_only));
             }
             match (a.get("pid"), a.get("group")) {
                 (Some(pid), None) => {

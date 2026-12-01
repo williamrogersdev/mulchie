@@ -448,3 +448,17 @@ fn the_record_file_is_private_and_round_trips() {
     assert_eq!(mode & 0o777, 0o600);
     assert!(file(&paths).path().ends_with("devservers.jsonl"));
 }
+
+#[test]
+fn agent_cli_commands_are_not_dev_servers() {
+    // The key Claude Code's bridge got on 2026-12-01: its path has a space,
+    // so the program splits into two words.
+    assert!(is_agent_command(
+        "Application claude --output-format stream-json --verbose"
+    ));
+    assert!(is_agent_command("codex --port #"));
+    assert!(is_agent_command("node claude"));
+    assert!(!is_agent_command("next dev"));
+    assert!(!is_agent_command("vite --host claude"));
+    assert!(!is_agent_command("bun run dev"));
+}

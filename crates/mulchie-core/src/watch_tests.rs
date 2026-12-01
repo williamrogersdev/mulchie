@@ -1336,3 +1336,19 @@ fn a_swarm_of_orphans_is_one_finding() {
         .as_ref()
         .is_none_or(|r| r.route != "/v1/process/plan")));
 }
+
+#[test]
+fn finalize_keeps_one_finding_per_id() {
+    let mut second = finding("x", Severity::High, None);
+    second.title = "second".into();
+    let raw = vec![
+        finding("x", Severity::Low, None),
+        second,
+        finding("y", Severity::Low, None),
+    ];
+    let (out, changes) = finalize(raw, &[], &WatchConfig::default(), NOW);
+    assert_eq!(out.len(), 2);
+    let x = out.iter().find(|f| f.id == "x").unwrap();
+    assert_eq!(x.title, "t", "the first finding with an id wins");
+    assert_eq!(changes.appeared.len(), 2);
+}

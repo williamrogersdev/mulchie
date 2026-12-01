@@ -452,3 +452,43 @@ fn process_skips_are_not_remembered() {
     assert!(e.snapshot_state().failures.is_empty());
     assert!(lock(&e.failures).list(now_unix()).is_empty());
 }
+
+/// A pids plan (what fsmonitor_sprawl and removed_directory_processes
+/// offer) holds each running pid alone, never the caller or its ancestors,
+/// and says how many had already exited.
+#[test]
+fn a_pids_plan_leaves_out_the_caller_and_its_ancestors_and_gone_pids() {
+    let rows = [
+        (77_721, 1, 500),
+        (77_722, 77_721, 600),
+        (77_723, 1, 700),
+        (77_724, 1, 800),
+    ];
+    let (_t, e, _id) = engine_with_session(&rows);
+    let p = e.process_plan(&ProcessPlanRequest {
+        pids: vec![77_723, 77_724, 77_721, 77_722, 99_999, 77_724],
+        caller_pid: Some(77_722),
+        ..ProcessPlanRequest::default()
+    });
+    assert_eq!(planned_pids(&p), vec![77_723, 77_724], "{p:?}");
+    assert!(p.items.iter().all(|i| matches!(
+        i.request,
+        Request::Signal {
+            signal: Signal::Term,
+            ..
+        }
+    )));
+    assert!(p.detail.contains("1 already exited"), "{}", p.detail);
+    assert!(p.detail.contains("2 left out"), "{}", p.detail);
+    let p = e.process_plan(&ProcessPlanRequest {
+        pids: vec![77_721, 77_722],
+        caller_pid: Some(77_722),
+        ..ProcessPlanRequest::default()
+    });
+    assert_eq!(p.refused.as_deref(), Some("protected"));
+    let p = e.process_plan(&ProcessPlanRequest {
+        pids: (2..600).collect(),
+        ..ProcessPlanRequest::default()
+    });
+    assert_eq!(p.refused.as_deref(), Some("invalid_request"));
+}

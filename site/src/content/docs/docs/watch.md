@@ -49,6 +49,8 @@ To never report a program, add its absolute path to `watch.allow_exes`. To never
 | --- | --- | --- |
 | `orphaned_process` | An agent, build or runtime process whose parent exited, still running from a workspace. Nothing is watching it, so it may be a dev server or build left behind that uses CPU, memory or a port. | low; medium once older than `watch.stale_process_hours` |
 | `orphan_swarm` | 20 or more copies of one program whose parents exited, wherever they run (for example `yes` processes a test left behind). One finding per program, with the count and their CPU and memory together. When the copies are outside workspaces and apps it suggests a plan to quit the program's process group. | medium; high at 100 copies or 4 cores of CPU together |
+| `removed_directory_processes` | Two or more processes whose working directory was deleted (each is also a `missing_working_directory` finding), for example a browser helper still running in a removed worktree's trash folder. It offers one plan that sends SIGTERM to all of them; the plan re-checks each by its start time. | medium |
+| `fsmonitor_sprawl` | Ten or more git `fsmonitor--daemon` processes (git starts one per worktree when `core.fsmonitor` is on), at least three of them in worktrees where nothing but git runs, or whose worktree is gone. Which worktree a daemon watches is read with one `lsof` over the daemons. It offers a plan that sends SIGTERM to the idle ones; git starts a daemon again the next time a command runs in that worktree. | medium; high at 30 daemons |
 | `missing_working_directory` | A process whose working directory no longer exists, often a removed worktree. | medium |
 | `stale_process` | An agent or build process older than `watch.stale_process_hours` (default 72) that has been idle: under `watch.stale_idle_cpu_pct` average CPU (default 1) over at least 30 minutes. | low |
 | `stopped_process` | A process paused with SIGSTOP for longer than `watch.stopped_hours` (default 6). It keeps its memory, locks and ports. | low |
@@ -60,6 +62,8 @@ To never report a program, add its absolute path to `watch.allow_exes`. To never
 | --- | --- | --- |
 | `runaway_cpu` | A process that averaged at least `watch.runaway_cpu_pct` of one core (default 90) over `watch.runaway_minutes` (default 30). It is either a long job or stuck in a loop. | medium |
 | `growing_memory` | A process whose memory grew by at least `watch.memory_growth_mb` (default 1024) over the same window and kept rising. This is the shape of a leak. | medium |
+| `disk_bound_load` | The load average is at least 1.5 times the number of cores while the CPU is below 80% busy. On macOS and Linux the load counts tasks waiting on the disk too, so this load is a disk queue, not a CPU one. The finding names the I/O-heavy processes busy now (`mds`, `mds_stores`, `mdworker`, `corespotlightd`, `spotlightknowledged`, `fseventsd`, and git's `fsmonitor--daemon`, with how many and how much CPU). Their CPU comes from one `ps` run per watch run, made only while the load is above the core count, because the system's indexers run as other users and the sample cannot read them. | medium; high past 3 tasks per core |
+| `spotlight_indexing` | Spotlight's processes use at least half a core together and Spotlight still indexes one of your code roots, `~/.claude`, `~/Library/Developer` or `~/Library/Caches`. The finding lists the folders and the steps: System Settings › Spotlight › Search Privacy, then + and each folder. Mulchie does not change that setting, and does not suggest a `.metadata_never_index` file, which recent macOS ignores. Whether a folder is indexed is read with `mdfind -onlyin <folder>`, stopped at its first result, once per folder every 6 hours and only while Spotlight is busy. macOS only. | medium; high when Spotlight uses 2 cores or more |
 
 ### Exposed or oddly placed
 
@@ -128,7 +132,7 @@ The `build_slower` finding names the commit `HEAD` pointed to at the last normal
 
 ## Dev servers
 
-A dev server is a process of yours that sits in a workspace and listens on a TCP port: `next dev`, `vite`, `rails s`, a web app started with `cargo run`. Mulchie finds them from what it already reads: the process table, each process's memory and CPU, and the listening sockets the watch looks at (`watch.check_listeners`, on by default). It probes nothing more and acts on nothing. `mulchie devservers` lists the runs, and agents use `list_dev_servers`.
+A dev server is a process of yours that sits in a workspace and listens on a TCP port: `next dev`, `vite`, `rails s`, a web app started with `cargo run`. Mulchie finds them from what it already reads: the process table, each process's memory and CPU, and the listening sockets the watch looks at (`watch.check_listeners`, on by default). An agent CLI that listens in a workspace (Claude Code's stream-json bridge, Codex, any tool in `agents.extra`) is not a dev server and is left out. It probes nothing more and acts on nothing. `mulchie devservers` lists the runs, and agents use `list_dev_servers`.
 
 Each run (a process id and its start time) gets one record, written to `devservers.jsonl` when the process ends and every 30 minutes while it lasts. A run seen listening for less than a minute is not recorded. A record has:
 

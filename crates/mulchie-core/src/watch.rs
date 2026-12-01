@@ -108,6 +108,18 @@ pub enum FindingKind {
     /// A dev server's latest runs each settled at much more memory than
     /// usual (`perf`, [`crate::devservers`]).
     DevServerHeavier,
+    /// The load is far above the cores while the CPU has room: tasks are
+    /// queued on the disk ([`crate::iowait`]).
+    DiskBoundLoad,
+    /// Spotlight's indexer is busy and still indexes developer folders
+    /// ([`crate::iowait`]).
+    SpotlightIndexing,
+    /// Many git `fsmonitor--daemon` processes, some in worktrees where
+    /// nothing else runs ([`crate::leftovers`]).
+    FsmonitorSprawl,
+    /// Two or more processes whose working directory was deleted, with one
+    /// plan for all of them ([`crate::leftovers`]).
+    RemovedDirectoryProcesses,
 }
 
 impl FindingKind {
@@ -131,6 +143,10 @@ impl FindingKind {
             | QuarantinedExecutable => FindingCategory::Security,
             OrphanedProcess
             | OrphanSwarm
+            | DiskBoundLoad
+            | SpotlightIndexing
+            | FsmonitorSprawl
+            | RemovedDirectoryProcesses
             | MissingWorkingDirectory
             | StaleProcess
             | StoppedProcess
@@ -582,6 +598,20 @@ pub trait WatchProbe: Send + Sync {
     fn signature(&self, exe: &Path) -> Option<SigStatus>;
     /// Whether an executable carries the download quarantine flag (macOS).
     fn quarantined(&self, exe: &Path) -> bool;
+    /// Every process with its CPU as `ps` reports it, other users' included
+    /// (the sample loop cannot read those); `None` when unavailable.
+    fn system_procs(&self) -> Option<Vec<crate::iowait::SysProc>> {
+        None
+    }
+    /// Whether Spotlight indexes anything under `dir` (macOS); `None` when
+    /// unknown.
+    fn spotlight_indexed(&self, _dir: &Path) -> Option<bool> {
+        None
+    }
+    /// The directories each of `pids` holds open; `None` when unavailable.
+    fn open_dirs(&self, _pids: &[u32]) -> Option<HashMap<u32, Vec<PathBuf>>> {
+        None
+    }
 }
 
 /// No probes: listeners unknown, nothing signed or quarantined.
@@ -605,6 +635,7 @@ pub struct SystemProbe;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CODESIGN_TIMEOUT: Duration = Duration::from_secs(2);
+const SPOTLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl WatchProbe for SystemProbe {
     fn listeners(&self) -> Option<Vec<Listener>> {
@@ -628,6 +659,45 @@ impl WatchProbe for SystemProbe {
         let mut cmd = std::process::Command::new("/usr/bin/codesign");
         cmd.args(["-dv", "--verbose=2"]).arg(exe);
         codesign_result(crate::git::run_with_timeout(cmd, CODESIGN_TIMEOUT).map(|o| o.stderr))
+    }
+
+    fn system_procs(&self) -> Option<Vec<crate::iowait::SysProc>> {
+        let mut cmd = std::process::Command::new("ps");
+        cmd.args(["-axo", "pid=,pcpu=,comm="]);
+        let out = crate::git::run_with_timeout(cmd, PROBE_TIMEOUT).ok()?;
+        out.success
+            .then(|| crate::iowait::parse_ps(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    fn open_dirs(&self, pids: &[u32]) -> Option<HashMap<u32, Vec<PathBuf>>> {
+        if pids.is_empty() {
+            return Some(HashMap::new());
+        }
+        let list: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
+        let mut cmd = std::process::Command::new("lsof");
+        cmd.args(["-nP", "-a", "-p", &list.join(","), "-F", "ptn"]);
+        let out = crate::git::run_with_timeout(cmd, PROBE_TIMEOUT).ok()?;
+        // lsof exits 1 when one of the pids is gone; what it printed holds.
+        Some(crate::leftovers::parse_lsof_dirs(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
+    }
+
+    fn spotlight_indexed(&self, dir: &Path) -> Option<bool> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        // Stopped at the first byte of the first result: a folder with
+        // hundreds of thousands of indexed files answers as fast as an
+        // empty one. Any result means it is indexed.
+        let mut cmd = std::process::Command::new("/usr/bin/mdfind");
+        cmd.arg("-onlyin").arg(dir).arg("kMDItemFSName == \"*\"");
+        match crate::git::run_first_bytes(cmd, SPOTLIGHT_TIMEOUT, 1) {
+            Ok(out) if out.success => Some(!out.stdout.iter().all(u8::is_ascii_whitespace)),
+            Ok(_) => None,
+            Err(crate::git::GitError::OutputTooLarge(_)) => Some(true),
+            Err(_) => None,
+        }
     }
 
     fn quarantined(&self, exe: &Path) -> bool {
@@ -1977,7 +2047,13 @@ pub fn finalize(
 ) -> (Vec<Finding>, Changes) {
     let prev_by: HashMap<&str, &Finding> = prev.iter().map(|f| (f.id.as_str(), f)).collect();
     let mut out: Vec<Finding> = Vec::with_capacity(raw.len());
+    // An id names one cause: the first finding with it wins, so a detector
+    // that reports the same cause twice still shows it once.
+    let mut ids: HashSet<String> = HashSet::with_capacity(raw.len());
     for mut f in raw {
+        if !ids.insert(f.id.clone()) {
+            continue;
+        }
         f.category = f.kind.category();
         if cfg.allow_ids.iter().any(|a| a == &f.id) {
             continue;

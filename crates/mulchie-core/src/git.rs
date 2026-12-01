@@ -284,6 +284,7 @@ const READER_GRACE: Duration = Duration::from_secs(2);
 fn spawn_reader<R: Read + Send + 'static>(
     src: Option<R>,
     cap: usize,
+    stop_at_cap: bool,
 ) -> std::sync::mpsc::Receiver<(Vec<u8>, bool)> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -299,6 +300,11 @@ fn spawn_reader<R: Read + Send + 'static>(
                         let room = cap - b.len();
                         b.extend_from_slice(&buf[..room.min(n)]);
                         over = true;
+                        if stop_at_cap {
+                            // Closing the pipe ends a writer that would go
+                            // on for a long time (SIGPIPE).
+                            break;
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
@@ -319,9 +325,30 @@ pub fn run_with_timeout(cmd: Command, timeout: Duration) -> Result<ProcOutput, G
 }
 
 pub(crate) fn run_capped(
+    cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<ProcOutput, GitError> {
+    run_inner(cmd, timeout, max_stdout, false)
+}
+
+/// As [`run_capped`], but stdout is closed as soon as more than `max_stdout`
+/// bytes arrive, so a command that would print for a long time ends early
+/// (SIGPIPE) and [`GitError::OutputTooLarge`] comes back at once. For
+/// "is there any result at all" questions (`mdfind`).
+pub(crate) fn run_first_bytes(
+    cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<ProcOutput, GitError> {
+    run_inner(cmd, timeout, max_stdout, true)
+}
+
+fn run_inner(
     mut cmd: Command,
     timeout: Duration,
     max_stdout: usize,
+    stop_at_cap: bool,
 ) -> Result<ProcOutput, GitError> {
     use std::os::unix::process::CommandExt;
     cmd.stdin(Stdio::null())
@@ -329,8 +356,8 @@ pub(crate) fn run_capped(
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = cmd.spawn().map_err(|e| GitError::Spawn(e.to_string()))?;
-    let out_rx = spawn_reader(child.stdout.take(), max_stdout);
-    let err_rx = spawn_reader(child.stderr.take(), MAX_STDERR);
+    let out_rx = spawn_reader(child.stdout.take(), max_stdout, stop_at_cap);
+    let err_rx = spawn_reader(child.stderr.take(), MAX_STDERR, false);
     let deadline = Instant::now() + timeout;
     let mut nap = Duration::from_millis(2);
     let status = loop {

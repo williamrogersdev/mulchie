@@ -1641,7 +1641,12 @@ fn paused_file_finding(paths: &Paths, error: &str, now: u64) -> Finding {
 }
 
 /// Most severe first, then kind and id (as [`watch::finalize`] sorts).
-pub(crate) fn sort_findings(v: &mut [Finding]) {
+/// Sort the stored findings, most severe first, and keep one finding per
+/// id: an id names one cause, so a repeat (two stores racing, or a writer
+/// that left out a kind it owns) would only show the same thing twice.
+pub(crate) fn sort_findings(v: &mut Vec<Finding>) {
+    let mut seen = std::collections::HashSet::with_capacity(v.len());
+    v.retain(|f| seen.insert(f.id.clone()));
     v.sort_by(|a, b| {
         b.severity
             .cmp(&a.severity)

@@ -167,6 +167,7 @@ pub fn tool_for_api_request(r: &Value) -> Option<(&'static str, Value, Option<St
             let mut args = serde_json::Map::new();
             for k in [
                 "pid",
+                "pids",
                 "signal",
                 "tree",
                 "group",
@@ -426,10 +427,20 @@ pub fn build(state: &Value, advice: &Value, origin: Origin) -> Value {
             "memory pressure: {mem_free_pct:.0}% free (floor {mem_floor:.0}%)"
         ));
     }
+    // A load this far above the cores with CPU to spare is a disk queue
+    // (the load counts tasks waiting on I/O): say so, not just "overloaded".
+    let disk = if mulchie_core::iowait::disk_bound(load1, cores as usize, f(snap, "cpu_pct") as f32)
+    {
+        format!(", mostly waiting on disk (CPU {:.0}%)", f(snap, "cpu_pct"))
+    } else {
+        String::new()
+    };
     if cores > 0 && load1 > cores as f64 * 3.0 {
-        why.push(format!("overloaded: load {load1:.0} on {cores} cores"));
+        why.push(format!(
+            "overloaded: load {load1:.0} on {cores} cores{disk}"
+        ));
     } else if cores > 0 && load1 > cores as f64 * 2.0 {
-        why.push(format!("heavy load: {load1:.0} on {cores} cores"));
+        why.push(format!("heavy load: {load1:.0} on {cores} cores{disk}"));
     }
     if f(snap, "cpu_pct") > f(cfg, "throttle_cpu_pct") && f(cfg, "throttle_cpu_pct") > 0.0 {
         why.push(format!("CPU {:.0}% busy", f(snap, "cpu_pct")));

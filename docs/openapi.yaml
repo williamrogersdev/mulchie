@@ -304,6 +304,9 @@ paths:
         carries the start time seen now; send the ready ones to `POST /v1/process/execute`.
         Or `session` (an id from `GET /v1/sessions`) with `action`: the session's processes,
         without the agent itself unless `include_agent`.
+        Or `pids` (at most 500) with `signal`: each running pid alone, no descendants; pids not
+        running are left out and counted in `detail`, and the caller and its ancestors are left out
+        rather than refusing the plan (refused only when nothing is left).
         A plan that would signal the engine, `caller_pid` or any of their ancestors is refused
         (`protected`), for `pid`, `tree`, `group` and `session` alike. The engine cannot see who
         calls it over HTTP: only a client that sends `caller_pid` (its own pid) gets itself, its
@@ -323,6 +326,7 @@ paths:
                 caller_pid: { type: integer, description: "The calling process's own pid; send it so the caller and its ancestors are never planned" }
                 session: { type: string, description: A session id; plans its processes }
                 include_agent: { type: boolean, description: "With `session`, also the agent process at its root" }
+                pids: { type: array, maxItems: 500, items: { type: integer }, description: "Several processes, each signalled alone with `signal`" }
       responses:
         "200":
           description: The plan; nothing was changed
@@ -1722,6 +1726,10 @@ components:
         - dev_server_slow_start
         - dev_server_heavier
         - production_slower
+        - disk_bound_load
+        - spotlight_indexing
+        - fsmonitor_sprawl
+        - removed_directory_processes
     TraceResource:
       type: object
       description: The resource attributes kept from a service's spans

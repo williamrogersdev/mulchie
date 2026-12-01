@@ -396,6 +396,7 @@ impl Engine {
             .collect();
         let self_pid = self.procs.self_pid();
         let seen: Vec<(u32, u64)> = own.values().map(|p| (p.pid, p.start_time)).collect();
+        let extra = self.config().agents.extra;
         let listening: Option<Vec<devservers::Listening>> = listeners.map(|ls| {
             let mut by: HashMap<u32, Vec<u16>> = HashMap::new();
             for l in ls {
@@ -410,6 +411,12 @@ impl Engine {
                     continue;
                 };
                 if pid == self_pid || s.start_time != p.start_time {
+                    continue;
+                }
+                // An agent CLI (Claude Code's stream-json bridge, say) may
+                // listen in a workspace, but it is not a dev server: its
+                // "time to listen" is how long the user took to start it.
+                if crate::session::agent_of(&p.name, p.exe.as_deref(), &p.cmd, &extra).is_some() {
                     continue;
                 }
                 let cmd = if p.cmd.is_empty() {
@@ -602,6 +609,8 @@ impl Engine {
                 watch::FindingCategory::Performance,
                 &[
                     watch::FindingKind::BuildSlower,
+                    watch::FindingKind::DevServerSlowStart,
+                    watch::FindingKind::DevServerHeavier,
                     watch::FindingKind::EndpointSlower,
                     watch::FindingKind::EndpointErrors,
                 ],

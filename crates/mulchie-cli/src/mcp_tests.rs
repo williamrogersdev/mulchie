@@ -2253,3 +2253,29 @@ fn a_plan_survives_a_server_restart_and_still_runs_once() {
     assert_eq!(r["result"]["isError"], true);
     assert_eq!(f.posted("/v1/sweep").len(), 1);
 }
+
+#[test]
+fn diagnose_says_when_a_high_load_is_waiting_on_disk() {
+    let state = |cpu: f64| {
+        json!({ "health": "strained", "snapshot": {
+            "disk_free": 1, "disk_total": 2, "cpu_count": 16, "cpu_pct": cpu, "load": [87.0, 80.0, 70.0]
+        } })
+    };
+    let f = Fake::default()
+        .with("GET /v1/state", state(74.0))
+        .with("GET /v1/advice", json!({ "ok_to_start_heavy_work": false }));
+    let v = result(&one(&f, call(1, "diagnose", json!({}))));
+    let why = v["health"]["why"].to_string();
+    assert!(
+        why.contains("overloaded: load 87 on 16 cores, mostly waiting on disk (CPU 74%)"),
+        "{why}"
+    );
+    let f = Fake::default()
+        .with("GET /v1/state", state(99.0))
+        .with("GET /v1/advice", json!({ "ok_to_start_heavy_work": false }));
+    let v = result(&one(&f, call(2, "diagnose", json!({}))));
+    assert!(
+        !v["health"]["why"].to_string().contains("waiting on disk"),
+        "CPU bound"
+    );
+}
