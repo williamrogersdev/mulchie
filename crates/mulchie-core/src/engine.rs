@@ -24,7 +24,7 @@ use crate::lock;
 use crate::monitor::{now_unix, KindInfo, Monitor, ProcKind, Snapshot};
 use crate::paths::Paths;
 use crate::process::{own_cwds, ProcessSource, SystemProcesses};
-use crate::procplan::{draft_group, draft_pid, ProcessPlan, ProcessPlanRequest};
+use crate::procplan::{draft_group, draft_pid, draft_pids, ProcessPlan, ProcessPlanRequest};
 use crate::reclaim::{self, ScanReport};
 use crate::safety::{pid_alive, ActionResult, Gate, Outcome, Plan, Request, Signal};
 use crate::watch::{self, Finding, FindingCounts, WatchProbe};
@@ -2096,7 +2096,14 @@ impl Engine {
             let alive: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.start_time)).collect();
             watch::carry_listener_findings(&mut raw, &prev, &|p, s| alive.get(&p) == Some(&s));
         }
-        raw.extend(self.io_findings(&snap, &procs, &samples, uid, &roots, now));
+        let (fsmonitor, fsmonitor_plan) = self.fsmonitor_findings(&procs, uid, now);
+        raw.extend(self.io_findings(&snap, &procs, &samples, uid, &roots, now, fsmonitor_plan));
+        raw.extend(fsmonitor);
+        raw.extend(crate::leftovers::removed_dirs_finding(
+            now,
+            &raw,
+            &self.paths.home,
+        ));
         let (findings, changes) = watch::finalize(raw, &prev, &cfg.watch, now);
         {
             let mut st = lock(&self.state);
@@ -3068,13 +3075,57 @@ impl Engine {
                     act,
                 )
             }
+            (None, None) if !req.pids.is_empty() => {
+                let signal = req.signal.unwrap_or(Signal::Term);
+                let act = serde_json::to_value(signal)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or_default();
+                let target = format!("{} pids", req.pids.len());
+                if req.pids.len() > crate::leftovers::MAX_PLAN_PIDS {
+                    return ProcessPlan::refused(
+                        now,
+                        &target,
+                        &act,
+                        "invalid_request",
+                        format!("at most {} pids in one plan", crate::leftovers::MAX_PLAN_PIDS),
+                    );
+                }
+                // The caller, its ancestors and Mulchie's own are left out,
+                // never signalled; the rest go ahead.
+                let kept: Vec<u32> = req
+                    .pids
+                    .iter()
+                    .copied()
+                    .filter(|p| !ancestors.contains(p))
+                    .collect();
+                let spared = req.pids.len() - kept.len();
+                if kept.is_empty() {
+                    return ProcessPlan::refused(
+                        now,
+                        &target,
+                        &act,
+                        "protected",
+                        "every pid is the caller, one of its ancestors or Mulchie's; they are never signalled".into(),
+                    );
+                }
+                let d = draft_pids(&procs, &kept, signal).map(|mut d| {
+                    if spared > 0 {
+                        d.detail.push_str(&format!(
+                            "; {spared} left out: the caller and its ancestors are never signalled"
+                        ));
+                    }
+                    d
+                });
+                (d, target.clone(), target, act)
+            }
             (None, None) => {
                 return ProcessPlan::refused(
                     now,
                     "",
                     "",
                     "invalid_request",
-                    "expected {\"pid\": N} or {\"group\": \"<key>\", \"action\": \"quit\"}".into(),
+                    "expected {\"pid\": N}, {\"pids\": [N, …]} or {\"group\": \"<key>\", \"action\": \"quit\"}".into(),
                 )
             }
         };

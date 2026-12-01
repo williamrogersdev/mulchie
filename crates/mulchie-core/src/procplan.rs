@@ -16,7 +16,8 @@ use crate::process::ProcFacts;
 use crate::safety::{PlanItem, Request, Signal};
 
 /// `POST /v1/process/plan`. Either `pid` (with `signal`, default `term`, and
-/// `tree` for its descendants too) or `group` with `action`.
+/// `tree` for its descendants too), `pids` (with `signal`), `group` with
+/// `action`, or `session` with `action`.
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct ProcessPlanRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +44,12 @@ pub struct ProcessPlanRequest {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_agent: bool,
+    /// Several pids with `signal` (default `term`), each on its own, no
+    /// descendants: the plans findings offer for many leftover processes
+    /// (`fsmonitor_sprawl`, `removed_directory_processes`). At most
+    /// [`crate::leftovers::MAX_PLAN_PIDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pids: Vec<u32>,
 }
 
 /// How one process is affected by a plan.
@@ -370,3 +377,56 @@ pub fn draft_pid(
 #[cfg(test)]
 #[path = "procplan_tests.rs"]
 mod tests;
+
+/// `pids` from a fresh process list, each alone with `signal`. Pids not
+/// running are left out and counted; `Err` when none is.
+pub fn draft_pids(
+    procs: &[ProcFacts],
+    pids: &[u32],
+    signal: Signal,
+) -> Result<Drafted, (&'static str, String)> {
+    let by: HashMap<u32, &ProcFacts> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mut seen = HashSet::new();
+    let (mut requests, mut affected_list, mut gone) = (Vec::new(), Vec::new(), 0usize);
+    for pid in pids {
+        if !seen.insert(*pid) {
+            continue;
+        }
+        let Some(p) = by.get(pid) else {
+            gone += 1;
+            continue;
+        };
+        requests.push(Request::Signal {
+            pid: p.pid,
+            signal,
+            expected_start_time: p.start_time,
+        });
+        affected_list.push(Affected {
+            pid: p.pid,
+            name: p.name.clone(),
+            start_time: p.start_time,
+            how: "signalled".into(),
+        });
+    }
+    if requests.is_empty() {
+        return Err(("unknown_pid", "none of these processes is running".into()));
+    }
+    let sig = serde_json::to_value(signal)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    let mut detail = format!(
+        "Send {} to {} process(es), each checked by its start time",
+        sig.to_uppercase(),
+        requests.len()
+    );
+    if gone > 0 {
+        detail.push_str(&format!("; {gone} already exited"));
+    }
+    Ok(Drafted {
+        requests,
+        affected: affected_list,
+        restart: None,
+        detail,
+    })
+}

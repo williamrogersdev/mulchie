@@ -167,6 +167,7 @@ pub fn tool_for_api_request(r: &Value) -> Option<(&'static str, Value, Option<St
             let mut args = serde_json::Map::new();
             for k in [
                 "pid",
+                "pids",
                 "signal",
                 "tree",
                 "group",

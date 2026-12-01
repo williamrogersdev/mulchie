@@ -10,6 +10,9 @@ All notable changes to Mulchie are listed here. The format follows
 
 - `disk_bound_load`: a load far above the cores while the CPU has room (load 87 on 16 cores at 74% CPU, say) is now reported as a disk queue, with the I/O-heavy processes behind it (`mds_stores`, `mds`, `mdworker`, `fseventsd`, git's `fsmonitor--daemon`). Before, `diagnose` only said "overloaded". The system indexers' CPU is read with `ps`, because the sample cannot read other users' processes.
 - `spotlight_indexing`: Spotlight is busy and still indexes your code roots, `~/.claude`, `~/Library/Developer` or `~/Library/Caches`. The finding lists them and the steps to add them under System Settings › Spotlight › Search Privacy; Mulchie does not change that setting.
+- `fsmonitor_sprawl`: ten or more git `fsmonitor--daemon` processes (one per worktree), with a plan that stops the ones in worktrees where nothing else runs. git starts one again when a command next runs there.
+- `removed_directory_processes`: one plan that ends every process still running in a deleted directory (a removed worktree's trash folder, say), instead of one plan per process.
+- `POST /v1/process/plan` and `plan_process_action` take `pids`: several processes, each signalled alone and re-checked by its start time.
 
 ### Fixed
 

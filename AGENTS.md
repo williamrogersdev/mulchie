@@ -111,7 +111,7 @@ Other clients are `claude-desktop`, `cursor` and `codex`. Add `--read-only` to l
    - `plan_cache_cleanup`
    - `plan_worktree_sweep`
    - `plan_worktree_removal`
-   - `plan_process_action`: one pid with a signal, a consumer group (`app:…`, `workspace:…`, `process:…`) with an action, or a session (`session`, from `list_sessions`) with an action. A session plan leaves out the agent's own process unless `include_agent` is true, and always leaves out the caller and its ancestors. Protected processes and the agent's own app and terminal come back blocked, with the reason.
+   - `plan_process_action`: one pid with a signal, a list of pids (`pids`) with a signal, a consumer group (`app:…`, `workspace:…`, `process:…`) with an action, or a session (`session`, from `list_sessions`) with an action. A session plan leaves out the agent's own process unless `include_agent` is true, and always leaves out the caller and its ancestors. Protected processes and the agent's own app and terminal come back blocked, with the reason.
 3. Show the user the plan.
    A ready item with `failed_before` was skipped at least twice in a row before; tell the user why (it says what to do) before asking again.
 4. Call `execute_plan` with the `plan_id` and only the items the user approved. The result lists every backup and how to restore it. Processes are re-checked by start time.

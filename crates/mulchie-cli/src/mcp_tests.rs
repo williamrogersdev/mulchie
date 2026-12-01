@@ -2274,5 +2274,8 @@ fn diagnose_says_when_a_high_load_is_waiting_on_disk() {
         .with("GET /v1/state", state(99.0))
         .with("GET /v1/advice", json!({ "ok_to_start_heavy_work": false }));
     let v = result(&one(&f, call(2, "diagnose", json!({}))));
-    assert!(!v["health"]["why"].to_string().contains("waiting on disk"), "CPU bound");
+    assert!(
+        !v["health"]["why"].to_string().contains("waiting on disk"),
+        "CPU bound"
+    );
 }
