@@ -79,7 +79,7 @@ Agents should start with `diagnose`.
 | --- | --- | --- |
 | `diagnose` | No | One prioritised picture: health and why, who uses CPU and memory, the build queue, reclaimable space, findings, engine problems and recommendations. Each recommendation names the next tool call. |
 | `get_status` | No | CPU and memory in words, the top consumer groups with their keys, and raw figures: disk, load, swap, counts, build slots, disk forecast and recent actions. |
-| `can_i_build` | No | Whether now is a good moment for heavy work, free build slots and a suggested job count. |
+| `can_i_build` | No | Whether now is a good moment for heavy work, free build slots and a suggested job count, and whether another agent session should start (no while load waits on disk, memory or disk is short, or load is past twice the cores). |
 | `top_processes` | No | Processes ranked by CPU, memory or I/O. Arguments: `sort`, `limit`, `workspace`. |
 | `list_workspaces` | No | Every repo or worktree with running processes. Argument: `include_processes`. |
 | `get_history` | No | Samples every 3 seconds for up to 30 minutes. Argument: `minutes`. |

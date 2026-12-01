@@ -329,6 +329,14 @@ pub struct Advice {
     pub free_slots: usize,
     pub suggested_jobs: usize,
     pub reasons: Vec<String>,
+    /// Whether another agent session should start now. Build slots do not
+    /// count; a machine waiting on disk, short of memory or disk, or with a
+    /// load past twice its cores does.
+    pub ok_to_start_agent_session: bool,
+    /// Why not, when `ok_to_start_agent_session` is false.
+    pub session_reasons: Vec<String>,
+    /// The load is high while CPU is not: tasks are waiting on disk.
+    pub disk_bound: bool,
 }
 
 /// One supervised loop's restarts.
@@ -3267,12 +3275,30 @@ impl Engine {
         if s.disk_total > 0 && s.disk_free_gb() < cfg.low_disk_gb as f64 {
             reasons.push(format!("only {:.0} GB disk free", s.disk_free_gb()));
         }
+        let disk_bound =
+            health != Health::Stale && crate::iowait::disk_bound(s.load[0], s.cpu_count, s.cpu_pct);
+        if disk_bound {
+            reasons.push(format!(
+                "load {:.0} on {} cores is waiting on disk (CPU {:.0}%)",
+                s.load[0], s.cpu_count, s.cpu_pct
+            ));
+        }
+        // A new agent session adds file watchers, indexing and builds of its
+        // own; free build slots say nothing about that.
+        let session_reasons: Vec<String> = reasons
+            .iter()
+            .filter(|r| !r.contains("build slots"))
+            .cloned()
+            .collect();
         Advice {
             health,
             ok_to_start_heavy_work: reasons.is_empty(),
             free_slots: free,
             suggested_jobs: st.slots.jobs_per_slot.max(1),
             reasons,
+            ok_to_start_agent_session: session_reasons.is_empty(),
+            session_reasons,
+            disk_bound,
         }
     }
 

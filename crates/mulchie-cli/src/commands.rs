@@ -378,6 +378,15 @@ pub fn advice(paths: &Paths, json_out: bool) -> i32 {
             println!("wait: {}", reasons.join("; "));
         }
     }
+    let session: Vec<&str> = v["session_reasons"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if v["ok_to_start_agent_session"] == true {
+        println!("new agent session: ok");
+    } else if !session.is_empty() {
+        println!("new agent session: wait: {}", session.join("; "));
+    }
     0
 }
 

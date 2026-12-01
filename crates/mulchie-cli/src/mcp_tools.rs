@@ -94,7 +94,7 @@ pub fn tool_list() -> Vec<Tool> {
         read(
             "can_i_build",
             "Can I start heavy work?",
-            "Whether now is a good moment to start heavy work (builds, test suites), how many build slots are free, and the suggested -j job count.",
+            "Whether now is a good moment to start heavy work (builds, test suites), how many build slots are free, and the suggested -j job count. Also whether another agent session should start now (`ok_to_start_agent_session`, with `session_reasons`): no while the load is waiting on disk (`disk_bound`), memory or disk is short, or the load is past twice the cores. Ask before starting a session or subagent that will build or index files.",
             json!({}),
         ),
         read(
