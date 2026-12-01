@@ -1126,6 +1126,36 @@ impl<'a> Gate<'a> {
     /// Skip when an own process's working directory, read now, is at or under
     /// `root`. With `nested`, directories inside another git checkout below `root`
     /// (a worktree inside the repo) belong to that checkout, not to `root`.
+    /// Why workflow run `run` is still going, from all of its worktrees in
+    /// `list`: one in use, one whose last change cannot be told, or one
+    /// changed in the last 30 minutes. `None` when it is finished.
+    fn workflow_live(&self, list: &[git::WorktreeEntry], run: &str) -> Option<String> {
+        let members: Vec<crate::merged::RunMember> = list
+            .iter()
+            .skip(1)
+            .filter(|e| !e.bare && !e.prunable && e.path.is_dir())
+            .filter(|e| {
+                e.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(crate::merged::workflow_run)
+                    == Some(run)
+            })
+            .map(|e| {
+                let commit: u64 =
+                    git::git(self.paths, &e.path, &["log", "-1", "--format=%ct", "HEAD"])
+                        .ok()
+                        .and_then(|s| s.trim().parse().ok())
+                        .unwrap_or(0);
+                crate::merged::RunMember {
+                    in_use: self.busy_check(&e.path, false).is_err(),
+                    last_activity_unix: last_activity_checked(&e.path).map(|w| w.max(commit)),
+                }
+            })
+            .collect();
+        crate::merged::run_live(&members, self.now)
+    }
+
     fn busy_check(&self, root: &Path, nested: bool) -> Result<(), Skip> {
         self.busy_check_with(root, nested, false)
     }
@@ -1333,13 +1363,32 @@ impl<'a> Gate<'a> {
             if !agent {
                 return skip(SkipReason::NotAgent, "sweeps only remove agent worktrees");
             }
+            // A workflow run's worktrees are left alone until the whole run
+            // is finished.
+            let run = crate::merged::workflow_run(&name).map(str::to_string);
+            let mut run_finished = false;
+            if let Some(run) = run.as_deref() {
+                if let Some(why) = self.workflow_live(&list, run) {
+                    return skip(
+                        SkipReason::NotIdle,
+                        format!("workflow run {run} is still going ({why})"),
+                    );
+                }
+                run_finished = true;
+            }
             let merged = || {
                 entry.branch.as_deref().and_then(|b| {
-                    crate::merged::RepoMerge::read(self.paths, &repo).check(
-                        self.paths,
-                        b,
-                        Some(&head),
-                    )
+                    crate::merged::RepoMerge::read(self.paths, &repo)
+                        .check(self.paths, b, Some(&head))
+                        .or_else(|| {
+                            crate::merged::pull_request(
+                                self.paths,
+                                &repo,
+                                b,
+                                Some(&head),
+                                self.config.worktree_pr_check,
+                            )
+                        })
                 })
             };
             let last_commit: u64 =
@@ -1363,8 +1412,10 @@ impl<'a> Gate<'a> {
                     let quiet = self.now.saturating_sub(last);
                     let days = quiet / 86_400;
                     if days < self.config.worktree_idle_days {
-                        let merged = if quiet >= crate::merged::MERGED_GRACE_SECS {
-                            merged()
+                        let merged = if quiet >= crate::merged::PR_GRACE_SECS {
+                            merged().filter(|by| {
+                                quiet >= crate::merged::waiver_grace(*by, run_finished)
+                            })
                         } else {
                             None
                         };

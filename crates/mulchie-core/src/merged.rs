@@ -31,6 +31,10 @@ pub enum MergedBy {
     Ancestor,
     UpstreamGone,
     Squash,
+    /// Its pull request was merged at exactly this commit (`gh`).
+    PullRequestMerged,
+    /// Its pull request was closed without merging at exactly this commit.
+    PullRequestClosed,
 }
 
 impl MergedBy {
@@ -39,6 +43,8 @@ impl MergedBy {
             MergedBy::Ancestor => "merged",
             MergedBy::UpstreamGone => "its remote branch was deleted (usually after merging)",
             MergedBy::Squash => "its changes are on the default branch (squash merge)",
+            MergedBy::PullRequestMerged => "its pull request was merged",
+            MergedBy::PullRequestClosed => "its pull request was closed without merging",
         }
     }
 }
@@ -47,6 +53,97 @@ impl MergedBy {
 /// file change or commit: a branch just made from the default branch is an
 /// ancestor of it too, and the agent that made it may not have started yet.
 pub const MERGED_GRACE_SECS: u64 = 6 * 3600;
+
+/// A worktree whose pull request was merged or closed at its HEAD, or one
+/// from a finished workflow run, waits only this long without a change.
+/// The pull request (or the run) already says the work is done; this only
+/// covers an agent that is about to start there.
+pub const PR_GRACE_SECS: u64 = 30 * 60;
+
+/// A workflow run counts as finished when none of its worktrees is in use
+/// and none changed for this long.
+pub const WORKFLOW_QUIET_SECS: u64 = 30 * 60;
+
+/// The run a workflow worktree belongs to: `wf_748b67c0-663-12` is a
+/// worktree of run `wf_748b67c0-663`. `None` for other names.
+pub fn workflow_run(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("wf_")?;
+    let (run, n) = name.rsplit_once('-')?;
+    (!rest.is_empty() && run.len() > 3 && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(run)
+}
+
+/// How long a clean worktree must be quiet before `by` waives its idle
+/// window.
+pub fn waiver_grace(by: MergedBy, workflow_finished: bool) -> u64 {
+    if workflow_finished
+        || matches!(
+            by,
+            MergedBy::PullRequestMerged | MergedBy::PullRequestClosed
+        )
+    {
+        PR_GRACE_SECS
+    } else {
+        MERGED_GRACE_SECS
+    }
+}
+
+/// One worktree of a workflow run, for [`run_state`].
+pub struct RunMember {
+    pub in_use: bool,
+    /// Newest file change or commit; `None` when it could not be told.
+    pub last_activity_unix: Option<u64>,
+}
+
+/// Whether a workflow run is still going (`Some(reason)`), from all of its
+/// worktrees.
+pub fn run_live(members: &[RunMember], now: u64) -> Option<String> {
+    let n = members.iter().filter(|m| m.in_use).count();
+    if n > 0 {
+        return Some(format!("{n} of its worktrees are in use"));
+    }
+    if members.iter().any(|m| m.last_activity_unix.is_none()) {
+        return Some("cannot tell when all of its worktrees were last used".into());
+    }
+    let newest = members
+        .iter()
+        .filter_map(|m| m.last_activity_unix)
+        .max()
+        .unwrap_or(0);
+    let quiet = now.saturating_sub(newest);
+    (quiet < WORKFLOW_QUIET_SECS)
+        .then(|| format!("one of its worktrees changed {}m ago", quiet / 60))
+}
+
+/// A merged or closed pull request from `branch` that ended at `head`
+/// (`gh`), when `enabled`.
+pub fn pull_request(
+    paths: &Paths,
+    repo: &Path,
+    branch: &str,
+    head: Option<&str>,
+    enabled: bool,
+) -> Option<MergedBy> {
+    if !enabled {
+        return None;
+    }
+    let head = head?;
+    let pr = crate::prstate::lookup(paths, repo, branch)?;
+    pr_waiver(&pr, head)
+}
+
+/// The waiver a pull request gives a worktree at `head`: only when it is
+/// merged or closed and ended at exactly that commit (nothing made since).
+pub fn pr_waiver(pr: &crate::prstate::Pr, head: &str) -> Option<MergedBy> {
+    if pr.head_oid.is_empty() || pr.head_oid != head {
+        return None;
+    }
+    match pr.state {
+        crate::prstate::PrState::Merged => Some(MergedBy::PullRequestMerged),
+        crate::prstate::PrState::Closed => Some(MergedBy::PullRequestClosed),
+        crate::prstate::PrState::Open => None,
+    }
+}
 
 /// Above this many changed files the squash check gives up (not merged).
 const SQUASH_MAX_FILES: usize = 2000;
@@ -229,6 +326,81 @@ fn squash_merged(paths: &Paths, repo: &Path, base: &str, head: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workflow_worktrees_are_grouped_by_run() {
+        assert_eq!(workflow_run("wf_748b67c0-663-12"), Some("wf_748b67c0-663"));
+        assert_eq!(workflow_run("wf_ab-1"), Some("wf_ab"));
+        assert_eq!(workflow_run("wf_ab-x"), None);
+        assert_eq!(workflow_run("wf_-1"), None);
+        assert_eq!(workflow_run("agent-1"), None);
+        assert_eq!(workflow_run("open-source-architecture-plan-7e9557"), None);
+    }
+
+    #[test]
+    fn a_run_is_going_while_any_worktree_is_used_or_recent() {
+        let m = |in_use, at: Option<u64>| RunMember {
+            in_use,
+            last_activity_unix: at,
+        };
+        let now = 10_000;
+        assert!(run_live(&[m(false, Some(1)), m(true, Some(1))], now)
+            .unwrap()
+            .contains("in use"));
+        assert!(run_live(&[m(false, Some(1)), m(false, None)], now).is_some());
+        assert!(
+            run_live(&[m(false, Some(1)), m(false, Some(now - 60))], now)
+                .unwrap()
+                .contains("1m ago")
+        );
+        assert_eq!(
+            run_live(
+                &[m(false, Some(1)), m(false, Some(now - WORKFLOW_QUIET_SECS))],
+                now
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pull_request_waives_only_at_its_own_head() {
+        use crate::prstate::{Pr, PrState};
+        let pr = |state, oid: &str| Pr {
+            state,
+            head_oid: oid.into(),
+        };
+        assert_eq!(
+            pr_waiver(&pr(PrState::Merged, "abc"), "abc"),
+            Some(MergedBy::PullRequestMerged)
+        );
+        assert_eq!(
+            pr_waiver(&pr(PrState::Closed, "abc"), "abc"),
+            Some(MergedBy::PullRequestClosed)
+        );
+        assert_eq!(pr_waiver(&pr(PrState::Open, "abc"), "abc"), None);
+        assert_eq!(
+            pr_waiver(&pr(PrState::Merged, "abc"), "def"),
+            None,
+            "work after the pull request"
+        );
+        assert_eq!(pr_waiver(&pr(PrState::Merged, ""), ""), None);
+        assert_eq!(
+            waiver_grace(MergedBy::PullRequestMerged, false),
+            PR_GRACE_SECS
+        );
+        assert_eq!(waiver_grace(MergedBy::Squash, true), PR_GRACE_SECS);
+        assert_eq!(waiver_grace(MergedBy::Ancestor, false), MERGED_GRACE_SECS);
+        assert_eq!(
+            pull_request(
+                &Paths::under(Path::new("/nonexistent")),
+                Path::new("/x"),
+                "b",
+                Some("abc"),
+                false
+            ),
+            None
+        );
+    }
+
     use super::*;
     use std::process::Command;
 

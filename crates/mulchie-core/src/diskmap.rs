@@ -672,7 +672,7 @@ fn repo_worktrees(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    entries
+    let mut rows = entries
         .into_iter()
         .skip(1)
         .filter(|e| !e.bare)
@@ -737,21 +737,35 @@ fn repo_worktrees(
             let activity_unknown = m.is_some_and(|m| m.activity_unknown);
             let last_activity_unix = m.map_or(0, |m| m.newest.max(m.last_commit_unix));
             let idle_days = now.saturating_sub(last_activity_unix) / 86_400;
-            let merged_by = e
-                .branch
-                .as_deref()
-                .and_then(|b| merge.check(paths, b, e.head.as_deref()));
-            let is_merged = merged_by.is_some();
             let locked = e.locked;
             let known = status_error.is_none();
+            let merged_by = e.branch.as_deref().and_then(|b| {
+                merge.check(paths, b, e.head.as_deref()).or_else(|| {
+                    // Only a clean, unused agent worktree is worth a `gh` call.
+                    (agent && exists && known && !in_use && !locked && dirty_files == 0)
+                        .then(|| {
+                            crate::merged::pull_request(
+                                paths,
+                                repo,
+                                b,
+                                e.head.as_deref(),
+                                cfg.worktree_pr_check,
+                            )
+                        })
+                        .flatten()
+                })
+            });
+            let is_merged = merged_by.is_some();
             let removable = (missing && agent)
                 || (exists && known && !in_use && !locked && dirty_files == 0);
             // A clean worktree whose branch is merged has nothing left to
-            // lose: offered at once, however recently it was used.
-            let merged_clean = is_merged
-                && dirty_files == 0
-                && !activity_unknown
-                && now.saturating_sub(last_activity_unix) >= crate::merged::MERGED_GRACE_SECS;
+            // lose: offered once it has been quiet for the grace period.
+            let merged_clean = merged_by.is_some_and(|by| {
+                dirty_files == 0
+                    && !activity_unknown
+                    && now.saturating_sub(last_activity_unix)
+                        >= crate::merged::waiver_grace(by, false)
+            });
             let sweepable = agent
                 && !locked
                 && (missing
@@ -817,7 +831,60 @@ fn repo_worktrees(
             };
             (wt, measured)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    workflow_runs(&mut rows, now);
+    rows
+}
+
+/// Worktrees of one workflow run (`wf_<run>-<n>`) are judged together: none
+/// is swept while the run is still going (one of them in use or changed in
+/// the last 30 minutes), and once it is finished a clean merged one waits
+/// only 30 minutes instead of 6 hours.
+fn workflow_runs(rows: &mut [(Worktree, Option<WorktreeMemo>)], now: u64) {
+    let mut runs: HashMap<(PathBuf, String), Vec<crate::merged::RunMember>> = HashMap::new();
+    for (w, _) in rows.iter() {
+        if let Some(run) = crate::merged::workflow_run(&w.name).filter(|_| w.agent && !w.missing) {
+            runs.entry((w.repo.clone(), run.to_string()))
+                .or_default()
+                .push(crate::merged::RunMember {
+                    in_use: w.in_use,
+                    last_activity_unix: (!w.activity_unknown).then_some(w.last_activity_unix),
+                });
+        }
+    }
+    for (w, _) in rows.iter_mut() {
+        let Some(run) = crate::merged::workflow_run(&w.name).filter(|_| w.agent && !w.missing)
+        else {
+            continue;
+        };
+        let Some(members) = runs.get(&(w.repo.clone(), run.to_string())) else {
+            continue;
+        };
+        match crate::merged::run_live(members, now) {
+            Some(why) => {
+                if w.sweepable {
+                    w.sweepable = false;
+                }
+                if !w.in_use && w.status_error.is_none() {
+                    w.verdict = format!("workflow run {run} is still going ({why}); left alone");
+                }
+            }
+            None => {
+                let quiet = now.saturating_sub(w.last_activity_unix);
+                if !w.sweepable
+                    && w.merged
+                    && !w.in_use
+                    && !w.locked
+                    && !w.activity_unknown
+                    && w.status_error.is_none()
+                    && w.dirty_files == 0
+                    && quiet >= crate::merged::PR_GRACE_SECS
+                {
+                    w.sweepable = true;
+                }
+            }
+        }
+    }
 }
 
 /// The index file of the worktree at `path` of `repo`: it changes when

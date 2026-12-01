@@ -29,6 +29,7 @@ pub mod paths;
 pub mod perf;
 pub mod process;
 pub mod procplan;
+pub mod prstate;
 pub mod reclaim;
 pub mod record;
 pub mod redact;

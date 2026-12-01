@@ -29,6 +29,7 @@ impl Env {
             scan_roots: vec![root.clone()],
             include_xcode: false,
             worktree_idle_days: 1,
+            worktree_pr_check: false,
             ..Config::default()
         };
         Self {
@@ -2226,4 +2227,69 @@ fn plan_time_over_many_worktrees() {
         "plan over {} worktrees: {serial_ms} ms one at a time, {parallel_ms} ms with {PLAN_WORKERS} workers",
         reqs.len()
     );
+}
+
+/// 2026-12-01: 15 `wf_748b67c0-663-*` worktrees of one finished workflow run
+/// sat "clean; active 0d ago": merged, but inside the 6-hour grace. A
+/// finished run's merged worktrees now go after 30 minutes; while any
+/// worktree of the run is in use or changed recently, none of them is
+/// touched, by the scan or by the gate.
+#[test]
+fn a_workflow_runs_worktrees_wait_for_the_whole_run_then_only_30_minutes() {
+    let mut env = Env::new();
+    env.cfg.worktree_idle_days = 60;
+    let repo = env.repo("repo");
+    let w1 = env.worktree(&repo, "wf_ab12cd-7-1", false);
+    let w2 = env.worktree(&repo, "wf_ab12cd-7-2", false);
+    let plain = env.worktree(&repo, "agent-plain", false);
+    // 45 minutes after the run made its worktrees: past the workflow grace,
+    // inside the 6-hour one.
+    env.now = crate::monitor::now_unix() + 45 * 60;
+    let find = |map: &diskmap::DiskMap, p: &Path| {
+        let p = p.canonicalize().unwrap();
+        map.worktrees
+            .iter()
+            .find(|w| w.path.canonicalize().unwrap() == p)
+            .unwrap()
+            .clone()
+    };
+    let req = |env: &Env, p: &Path| Request::RemoveWorktree {
+        path: p.to_path_buf(),
+        expected_head: env.head(p),
+        allow_dirty: true,
+        require_idle: true,
+    };
+
+    // An agent still works in w2: the run is going, w1 is left alone.
+    let busy = [w2.canonicalize().unwrap()];
+    let map = diskmap::scan(&env.cfg, &env.paths, &busy, env.now);
+    let a = find(&map, &w1);
+    assert!(a.merged && !a.sweepable, "{a:?}");
+    assert!(
+        a.verdict
+            .contains("workflow run wf_ab12cd-7 is still going"),
+        "{}",
+        a.verdict
+    );
+    env.procs = FakeProcesses::empty().with(42, "claude", Some(w2.canonicalize().unwrap()), 1);
+    let r = env.gate().execute_one(&req(&env, &w1), "t");
+    assert_eq!(reason(&r), Some(SkipReason::NotIdle), "{r:?}");
+    assert!(format!("{r:?}").contains("still going"), "{r:?}");
+    assert!(w1.exists());
+
+    // The run is finished: its merged, clean worktrees go after 30 minutes;
+    // an ordinary agent worktree still waits 6 hours.
+    env.procs = FakeProcesses::empty();
+    let map = diskmap::scan(&env.cfg, &env.paths, &[], env.now);
+    assert!(find(&map, &w1).sweepable && find(&map, &w2).sweepable);
+    assert!(!find(&map, &plain).sweepable, "{:?}", find(&map, &plain));
+    let r = env.gate().execute_one(&req(&env, &w1), "t");
+    assert!(done(&r), "{r:?}");
+    let r = env.gate().execute_one(&req(&env, &plain), "t");
+    assert_eq!(reason(&r), Some(SkipReason::NotIdle), "{r:?}");
+    assert!(!w1.exists() && w2.exists() && plain.exists());
+    // A branch is never deleted.
+    assert!(env
+        .git(&repo, &["branch", "--list", "wf_ab12cd-7-1"])
+        .contains("wf_ab12cd-7-1"));
 }
