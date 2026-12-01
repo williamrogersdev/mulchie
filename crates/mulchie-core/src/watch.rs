@@ -114,6 +114,12 @@ pub enum FindingKind {
     /// Spotlight's indexer is busy and still indexes developer folders
     /// ([`crate::iowait`]).
     SpotlightIndexing,
+    /// Many git `fsmonitor--daemon` processes, some in worktrees where
+    /// nothing else runs ([`crate::leftovers`]).
+    FsmonitorSprawl,
+    /// Two or more processes whose working directory was deleted, with one
+    /// plan for all of them ([`crate::leftovers`]).
+    RemovedDirectoryProcesses,
 }
 
 impl FindingKind {
@@ -139,6 +145,8 @@ impl FindingKind {
             | OrphanSwarm
             | DiskBoundLoad
             | SpotlightIndexing
+            | FsmonitorSprawl
+            | RemovedDirectoryProcesses
             | MissingWorkingDirectory
             | StaleProcess
             | StoppedProcess
@@ -600,6 +608,10 @@ pub trait WatchProbe: Send + Sync {
     fn spotlight_indexed(&self, _dir: &Path) -> Option<bool> {
         None
     }
+    /// The directories each of `pids` holds open; `None` when unavailable.
+    fn open_dirs(&self, _pids: &[u32]) -> Option<HashMap<u32, Vec<PathBuf>>> {
+        None
+    }
 }
 
 /// No probes: listeners unknown, nothing signed or quarantined.
@@ -655,6 +667,20 @@ impl WatchProbe for SystemProbe {
         let out = crate::git::run_with_timeout(cmd, PROBE_TIMEOUT).ok()?;
         out.success
             .then(|| crate::iowait::parse_ps(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    fn open_dirs(&self, pids: &[u32]) -> Option<HashMap<u32, Vec<PathBuf>>> {
+        if pids.is_empty() {
+            return Some(HashMap::new());
+        }
+        let list: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
+        let mut cmd = std::process::Command::new("lsof");
+        cmd.args(["-nP", "-a", "-p", &list.join(","), "-F", "ptn"]);
+        let out = crate::git::run_with_timeout(cmd, PROBE_TIMEOUT).ok()?;
+        // lsof exits 1 when one of the pids is gone; what it printed holds.
+        Some(crate::leftovers::parse_lsof_dirs(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
     }
 
     fn spotlight_indexed(&self, dir: &Path) -> Option<bool> {

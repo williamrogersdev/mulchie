@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::iowait::{self, IoGroup, IoInput};
+use crate::watch::ApiRequest;
 
 /// Spotlight answers kept between watch runs: folder, indexed, when read.
 #[derive(Default)]
@@ -14,16 +15,10 @@ pub(crate) struct IoMem {
     spotlight: HashMap<PathBuf, (bool, u64)>,
 }
 
-/// Whether a process is the user's `git fsmonitor--daemon`.
-pub(crate) fn is_fsmonitor(p: &crate::process::ProcFacts) -> bool {
-    let base = p.name.rsplit('/').next().unwrap_or(&p.name);
-    (base == "git" || base.starts_with("git-")) && p.cmd.iter().any(|a| a == "fsmonitor--daemon")
-        || base == "git-fsmonitor--daemon"
-}
-
 impl Engine {
     /// The `disk_bound_load` and `spotlight_indexing` findings for this
     /// watch run.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn io_findings(
         &self,
         snap: &Snapshot,
@@ -32,6 +27,7 @@ impl Engine {
         uid: u32,
         roots: &[PathBuf],
         now: u64,
+        fsmonitor_plan: Option<ApiRequest>,
     ) -> Vec<Finding> {
         let cores = snap.cpu_count;
         let load1 = snap.load[0];
@@ -40,7 +36,7 @@ impl Engine {
         }
         let fsmon: Vec<(u32, f32)> = procs
             .iter()
-            .filter(|p| p.uid == Some(uid) && is_fsmonitor(p))
+            .filter(|p| p.uid == Some(uid) && crate::leftovers::is_fsmonitor(p))
             .map(|p| (p.pid, samples.get(&p.pid).map(|s| s.cpu_pct).unwrap_or(0.0)))
             .collect();
         let sys = self.probe.system_procs().unwrap_or_default();
@@ -58,8 +54,48 @@ impl Engine {
             groups: &groups,
             indexed: &indexed,
             home: &self.paths.home,
-            fsmonitor_plan: None,
+            fsmonitor_plan: fsmonitor_plan.clone(),
         })
+    }
+
+    /// `fsmonitor_sprawl` and the plan for the idle daemons, when there are
+    /// many: one `lsof` over the daemons maps each to the worktree it
+    /// watches.
+    pub(crate) fn fsmonitor_findings(
+        &self,
+        procs: &[crate::process::ProcFacts],
+        uid: u32,
+        now: u64,
+    ) -> (Option<Finding>, Option<ApiRequest>) {
+        use crate::leftovers::{self, Watcher};
+        let own: Vec<&crate::process::ProcFacts> =
+            procs.iter().filter(|p| p.uid == Some(uid)).collect();
+        let daemons: Vec<&&crate::process::ProcFacts> =
+            own.iter().filter(|p| leftovers::is_fsmonitor(p)).collect();
+        if daemons.len() < leftovers::FSMONITOR_MANY {
+            return (None, None);
+        }
+        let pids: Vec<u32> = daemons.iter().map(|p| p.pid).collect();
+        let Some(dirs) = self.probe.open_dirs(&pids) else {
+            return (None, None);
+        };
+        let is_root = |d: &Path| d.join(".git").exists();
+        let watchers: Vec<Watcher> = daemons
+            .iter()
+            .map(|p| Watcher {
+                pid: p.pid,
+                start_time: p.start_time,
+                worktree: dirs
+                    .get(&p.pid)
+                    .and_then(|d| leftovers::watched_worktree(d, &is_root)),
+            })
+            .collect();
+        let idle = leftovers::idle_watchers(&watchers, &own);
+        let f = leftovers::fsmonitor_finding(now, &watchers, &idle, &self.paths.home);
+        let plan = f
+            .as_ref()
+            .and_then(|f| f.suggested.first().and_then(|s| s.api_request.clone()));
+        (f, plan)
     }
 
     /// The candidate folders Spotlight still indexes, from the cache or read

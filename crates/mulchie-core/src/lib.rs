@@ -15,6 +15,7 @@ pub mod iowait;
 pub mod issues;
 pub mod journal;
 pub mod jsonl;
+pub mod leftovers;
 pub mod limits;
 pub mod lock;
 pub mod measure;
