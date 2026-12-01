@@ -116,6 +116,12 @@ paths:
   /v1/advice:
     get:
       summary: Whether to start heavy work now, free slots and the suggested job count
+      description: |
+        `ok_to_start_heavy_work` and `reasons` cover builds and test suites.
+        `ok_to_start_agent_session` and `session_reasons` say whether another
+        agent session should start: the same reasons without build slots.
+        `disk_bound` is true when the 1-minute load is at least 1.5 times the
+        core count while CPU is under 80%, so tasks are waiting on disk.
       responses:
         "200": { $ref: "#/components/responses/Json" }
         default: { $ref: "#/components/responses/Error" }

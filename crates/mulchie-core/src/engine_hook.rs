@@ -447,6 +447,12 @@ impl Engine {
                 }
             ),
         ];
+        if !adv.ok_to_start_agent_session && health_known(&adv) {
+            out.push(format!(
+                "Do not start more agent sessions now: {}.",
+                adv.session_reasons.join("; ")
+            ));
+        }
         if let Some(b) = cfg.limits.budget_for(ws) {
             let caps: Vec<String> = b
                 .caps()
@@ -486,3 +492,8 @@ fn shorten_command(args: &[String], home: &Path) -> String {
 #[cfg(test)]
 #[path = "engine_hook_tests.rs"]
 mod tests;
+
+/// A stale engine knows nothing worth repeating to an agent.
+fn health_known(adv: &super::Advice) -> bool {
+    adv.health != Health::Stale
+}

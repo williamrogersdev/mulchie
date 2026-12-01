@@ -2095,3 +2095,49 @@ fn issues_group_findings_survive_a_restart_and_regress() {
     let saved = crate::issues::IssueBook::load(&paths);
     assert_eq!(saved.get(&id).unwrap().status, IssueStatus::Regressed);
 }
+
+#[test]
+fn a_new_agent_session_waits_while_load_is_waiting_on_disk_but_not_for_build_slots() {
+    let (_t, e) = engine();
+    let calm = |load: f64, cpu: f32| Snapshot {
+        at_unix: now_unix(),
+        cpu_count: 16,
+        cpu_pct: cpu,
+        load: [load, load, load],
+        mem_total: 100,
+        mem_available: 90,
+        ..Snapshot::default()
+    };
+    // A stale engine says no to both.
+    let a = e.advice();
+    assert!(!a.ok_to_start_agent_session && !a.disk_bound);
+
+    // Calm, but every build slot is taken: a session may start, a build waits.
+    e.set_snapshot(calm(8.0, 40.0));
+    e.state_mut().slots.capacity = 0;
+    let a = e.advice();
+    assert!(!a.ok_to_start_heavy_work);
+    assert!(a.ok_to_start_agent_session, "{:?}", a.session_reasons);
+    assert!(!a.disk_bound);
+
+    // What the Mac Studio showed on 2026-12-01: load 136 on 16 cores with
+    // CPU at 60%. Tasks wait on disk; no new session.
+    e.set_snapshot(calm(136.0, 60.0));
+    let a = e.advice();
+    assert!(a.disk_bound);
+    assert!(!a.ok_to_start_agent_session);
+    assert!(
+        a.session_reasons
+            .iter()
+            .any(|r| r.contains("waiting on disk (CPU 60%)")),
+        "{:?}",
+        a.session_reasons
+    );
+    assert!(!a.session_reasons.iter().any(|r| r.contains("build slots")));
+
+    // The same load with every core busy is CPU, not disk: still no, for
+    // the load, but not disk-bound.
+    e.set_snapshot(calm(136.0, 99.0));
+    let a = e.advice();
+    assert!(!a.disk_bound && !a.ok_to_start_agent_session);
+}
