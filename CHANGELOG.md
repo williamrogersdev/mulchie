@@ -4,6 +4,13 @@ All notable changes to Mulchie are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Dev server findings no longer pile up. The performance worker replaced only build and endpoint findings when it stored them again, so every rebuild added another copy of each `dev_server_slow_start` and `dev_server_heavier` finding: one machine had 11,789 of them for 13 causes, and `diagnose` showed the same one five times. Stored findings now also keep one finding per id.
+- An agent CLI that listens in a workspace (Claude Code's stream-json bridge, Codex, any tool in `agents.extra`) is no longer tracked as a dev server, so its "time to listen" (how long you took to start it) no longer raises `dev_server_slow_start`. Records of agent commands already in `devservers.jsonl` are skipped.
+
 ## [0.3.1] - 2026-11-23
 
 ### Changed

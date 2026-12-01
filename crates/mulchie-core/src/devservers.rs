@@ -586,6 +586,20 @@ pub struct DevServerEvidence {
     pub commits_truncated: bool,
 }
 
+/// Whether a recorded command is an agent CLI rather than a dev server:
+/// one of its program words (those before the first flag, at most three,
+/// since a path with spaces splits into several) names an agent tool.
+/// Records written before agents were left out of tracking still hold them.
+pub fn is_agent_command(key: &str) -> bool {
+    key.split_whitespace()
+        .take_while(|w| !w.starts_with('-'))
+        .take(3)
+        .any(|w| {
+            let b = w.rsplit('/').next().unwrap_or(w);
+            crate::session::AGENTS.iter().any(|d| d.names.contains(&b))
+        })
+}
+
 /// `<kind>:<16 hex digits of the workspace and command>`.
 pub fn finding_id(kind: FindingKind, workspace: &Path, key: &str) -> String {
     format!(
@@ -616,7 +630,10 @@ pub fn findings(
 ) -> Vec<Finding> {
     let keep = (cfg.baseline_runs + cfg.slow_runs) * 4;
     let mut groups: HashMap<(&Path, &str), Vec<&DevServer>> = HashMap::new();
-    for r in runs(records).into_iter().filter(|r| !r.key.is_empty()) {
+    for r in runs(records)
+        .into_iter()
+        .filter(|r| !r.key.is_empty() && !is_agent_command(&r.key))
+    {
         groups
             .entry((r.workspace.as_path(), r.key.as_str()))
             .or_default()

@@ -128,7 +128,7 @@ The `build_slower` finding names the commit `HEAD` pointed to at the last normal
 
 ## Dev servers
 
-A dev server is a process of yours that sits in a workspace and listens on a TCP port: `next dev`, `vite`, `rails s`, a web app started with `cargo run`. Mulchie finds them from what it already reads: the process table, each process's memory and CPU, and the listening sockets the watch looks at (`watch.check_listeners`, on by default). It probes nothing more and acts on nothing. `mulchie devservers` lists the runs, and agents use `list_dev_servers`.
+A dev server is a process of yours that sits in a workspace and listens on a TCP port: `next dev`, `vite`, `rails s`, a web app started with `cargo run`. Mulchie finds them from what it already reads: the process table, each process's memory and CPU, and the listening sockets the watch looks at (`watch.check_listeners`, on by default). An agent CLI that listens in a workspace (Claude Code's stream-json bridge, Codex, any tool in `agents.extra`) is not a dev server and is left out. It probes nothing more and acts on nothing. `mulchie devservers` lists the runs, and agents use `list_dev_servers`.
 
 Each run (a process id and its start time) gets one record, written to `devservers.jsonl` when the process ends and every 30 minutes while it lasts. A run seen listening for less than a minute is not recorded. A record has:
 

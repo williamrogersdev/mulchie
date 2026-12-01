@@ -1977,7 +1977,13 @@ pub fn finalize(
 ) -> (Vec<Finding>, Changes) {
     let prev_by: HashMap<&str, &Finding> = prev.iter().map(|f| (f.id.as_str(), f)).collect();
     let mut out: Vec<Finding> = Vec::with_capacity(raw.len());
+    // An id names one cause: the first finding with it wins, so a detector
+    // that reports the same cause twice still shows it once.
+    let mut ids: HashSet<String> = HashSet::with_capacity(raw.len());
     for mut f in raw {
+        if !ids.insert(f.id.clone()) {
+            continue;
+        }
         f.category = f.kind.category();
         if cfg.allow_ids.iter().any(|a| a == &f.id) {
             continue;

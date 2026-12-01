@@ -539,3 +539,81 @@ fn only_the_users_own_processes_in_a_workspace_count_and_never_the_engine() {
     );
     assert_eq!(e.dev_servers(None, 10).total, 0);
 }
+
+#[test]
+fn dev_server_findings_are_replaced_on_every_rebuild_never_added_again() {
+    // Seen on 2026-12-01: the perf worker left the dev server kinds out of
+    // the kinds it replaces, so each rebuild added another copy of every
+    // dev server finding (11,789 of them on one machine).
+    let (_t, e) = engine_with(safe());
+    let _lock = e.acquire_lock().unwrap();
+    let repo = Repo::new(&e.paths.home, "repo-x");
+    let head = repo.head();
+    e.with_perf(|p| {
+        let v = p.devservers.get_or_insert_with(Vec::new);
+        for i in 0..10u64 {
+            v.push(dev_record(
+                1_000 + i * 10_000,
+                100 + i as u32,
+                &repo.dir,
+                500,
+                &head,
+            ));
+        }
+        for i in 10..13u64 {
+            v.push(dev_record(
+                1_000 + i * 10_000,
+                100 + i as u32,
+                &repo.dir,
+                1_400,
+                &head,
+            ));
+        }
+        p.dirty = true;
+    });
+    for t in 0..5u64 {
+        e.with_perf(|p| p.dirty = true);
+        e.perf_tick(5_000 + t);
+    }
+    let f: Vec<Finding> = e
+        .snapshot_state()
+        .findings
+        .into_iter()
+        .filter(|f| f.kind == FindingKind::DevServerHeavier)
+        .collect();
+    assert_eq!(f.len(), 1, "{f:#?}");
+}
+
+#[test]
+fn an_agent_cli_listening_in_a_workspace_is_not_a_dev_server() {
+    let (_t, e) = engine_with(safe());
+    let repo = Repo::new(&e.paths.home, "repo-a");
+    let uid = e.procs.current_uid();
+    let now = crate::monitor::now_unix();
+    let start = now - 900;
+    let mut p = dev_facts(10, 1, uid, start, &repo.dir);
+    p.name = "claude".into();
+    p.cmd = vec![
+        "/Users/u/Library/Application Support/Claude/claude-code/2.1.330/claude".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+    ];
+    let samples = HashMap::from([(10, dev_sample(10, 1, start, &repo.dir, 100))]);
+    e.observe_dev_listeners(
+        now - 800,
+        60,
+        uid,
+        std::slice::from_ref(&p),
+        &samples,
+        Some(&[]),
+    );
+    e.observe_dev_listeners(
+        now - 700,
+        60,
+        uid,
+        &[p],
+        &samples,
+        Some(&[listener(10, 5173)]),
+    );
+    assert_eq!(e.dev_servers(None, 10).total, 0);
+}
