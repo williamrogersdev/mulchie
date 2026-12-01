@@ -13,6 +13,8 @@ All notable changes to Mulchie are listed here. The format follows
 - `fsmonitor_sprawl`: ten or more git `fsmonitor--daemon` processes (one per worktree), with a plan that stops the ones in worktrees where nothing else runs. git starts one again when a command next runs there.
 - `removed_directory_processes`: one plan that ends every process still running in a deleted directory (a removed worktree's trash folder, say), instead of one plan per process.
 - `can_i_build`, `GET /v1/advice` and `mulchie advice` say whether another agent session should start (`ok_to_start_agent_session`, `session_reasons`, `disk_bound`): no while the load is waiting on disk, memory or disk is short, or the load is past twice the cores. Free build slots do not count. A new session's start hook says so too.
+- Sweeps take a clean, unused agent worktree whose pull request was merged or closed at its `HEAD` after 30 minutes, asked with your own `gh` (one call per GitHub repository, cached for 10 minutes; `worktree_pr_check: false` turns it off). `merged_by` can now be `pull_request_merged` or `pull_request_closed`.
+- Workflow worktrees (`wf_<run>-<n>`) are swept by run: none while any worktree of the run is in use or changed in the last 30 minutes, and a finished run's merged clean worktrees after 30 minutes instead of 6 hours.
 - `POST /v1/process/plan` and `plan_process_action` take `pids`: several processes, each signalled alone and re-checked by its start time.
 
 ### Fixed

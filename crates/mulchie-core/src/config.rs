@@ -35,6 +35,11 @@ pub struct Config {
     pub worktree_idle_days: u64,
     pub worktree_target_stale_hours: u64,
     pub auto_sweep_worktrees: bool,
+    /// Ask `gh` (the user's own login) for the pull request of each clean,
+    /// unused agent worktree's branch on a github.com repository: one merged
+    /// or closed at the worktree's HEAD waives the idle window after 30
+    /// minutes. Off: no `gh` calls.
+    pub worktree_pr_check: bool,
     pub alert_below_gb: u64,
     /// Gitignored files in a worktree (other than known caches) are archived
     /// before removal. Above this size the worktree is skipped instead.
@@ -194,6 +199,7 @@ impl Default for Config {
             worktree_idle_days: 10,
             worktree_target_stale_hours: 48,
             auto_sweep_worktrees: false,
+            worktree_pr_check: true,
             alert_below_gb: 50,
             backup_ignored_max_mb: 200,
             watch: WatchConfig::default(),

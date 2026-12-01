@@ -45,6 +45,7 @@ Saves are atomic: Mulchie writes a temporary file and renames it.
 | `worktree_target_stale_hours` | 48 | The same window for caches inside worktrees. |
 | `worktree_idle_days` | 10 | A worktree is idle after this many days without file changes or commits. |
 | `auto_sweep_worktrees` | `false` | Sweep idle agent worktrees automatically. |
+| `worktree_pr_check` | `true` | Ask `gh` (your own login) whether the pull request of a clean, unused agent worktree on a github.com repository was merged or closed at its `HEAD`; if so, a sweep takes it after 30 minutes. `false`: no `gh` calls. |
 | `auto_reclaim` | `false` | Reclaim stale caches automatically when disk is low. |
 | `auto_reclaim_target_gb` | 60 | Free space to reach when reclaiming automatically. Must be greater than `low_disk_gb`. |
 | `low_disk_gb` | 25 | Free space below which the disk counts as low. |

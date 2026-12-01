@@ -48,7 +48,7 @@ Build caches are not backed up. The next build recreates them.
 
 - The plan names the worktree path and the `HEAD` commit it saw. If `HEAD` moved, the worktree is skipped.
 - Git status, detached state, idle time and busy state are read at that moment.
-- A sweep removes only agent worktrees: those under a `.claude/worktrees/` folder, or with a name that starts with `agent-`. It skips a worktree that is not idle past `worktree_idle_days`.
+- A sweep removes only agent worktrees: those under a `.claude/worktrees/` folder, or with a name that starts with `agent-`. It skips a worktree that is not idle past `worktree_idle_days`, unless it is clean and its branch is merged (6 hours after its last change), or its pull request was merged or closed at its `HEAD` (30 minutes; asked with your own `gh`, see `worktree_pr_check`). Worktrees of a workflow run (`wf_<run>-<n>`) wait until no worktree of that run is in use or changed for 30 minutes.
 - A backup comes first, and removal goes ahead only if every backup step worked:
   - uncommitted changes are saved as a patch, which is checked to apply cleanly to `HEAD`;
   - gitignored files that are not known caches, such as `.env`, local databases and notes, go into a `tar.gz`. If they exceed `backup_ignored_max_mb` the worktree is skipped instead;
