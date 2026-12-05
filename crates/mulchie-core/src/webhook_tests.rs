@@ -141,6 +141,7 @@ fn issue(kind: FindingKind, severity: Severity) -> Issue {
         regressions: 1,
         active: true,
         finding_id: "build_slower:1".into(),
+        auto_resolved: false,
     }
 }
 

@@ -42,6 +42,24 @@ pub struct WorktreeMemo {
     /// Newest file change the walk saw.
     pub newest: u64,
     pub activity_unknown: bool,
+    /// Allocated bytes inside caches (`node_modules`, `target`, …).
+    #[serde(default)]
+    pub cache_bytes: u64,
+    /// `bytes` was measured by this memo's scan, not carried over.
+    #[serde(default = "yes")]
+    pub sized: bool,
+    /// Newest checkout, commit, reset or Claude Code session turn there
+    /// (see [`crate::activity::extra_activity`]).
+    #[serde(default)]
+    pub extra: u64,
+    /// Clean, and HEAD is on its upstream or the remote's default branch
+    /// (see [`crate::activity::pushed`]).
+    #[serde(default)]
+    pub pushed: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl WorktreeMemo {
@@ -183,7 +201,11 @@ pub struct Worktree {
     pub branch: Option<String>,
     pub detached: bool,
     pub agent: bool,
+    /// Everything in the worktree, `node_modules` and build output included.
     pub bytes: u64,
+    /// The part of `bytes` in caches (`node_modules`, `target`, `.next`, …)
+    /// that the next install or build makes again.
+    pub cache_bytes: u64,
     pub last_activity_unix: u64,
     pub last_commit_unix: u64,
     pub idle_days: u64,
@@ -192,6 +214,10 @@ pub struct Worktree {
     /// How `merged` was decided: `ancestor`, `upstream_gone` or `squash`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged_by: Option<crate::merged::MergedBy>,
+    /// Clean, quiet for `worktree_pushed_hours`, and every commit is on the
+    /// remote: nothing to lose, so it is swept before `worktree_idle_days`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pushed: bool,
     /// HEAD commit at scan time. Removal requests carry it as the expected HEAD.
     pub head: Option<String>,
     /// git marks the entry prunable (its directory is gone).
@@ -209,6 +235,9 @@ pub struct Worktree {
     /// is unknown, so it is not `sweepable`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub activity_unknown: bool,
+    /// False while a scan that has not reached this worktree yet runs: the
+    /// figures are the last scan's (or none), and it is never sweepable.
+    pub measured: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -219,6 +248,113 @@ pub struct DiskMap {
     pub worktrees: Vec<Worktree>,
     pub worktree_bytes: u64,
     pub sweepable_bytes: u64,
+    /// False for a partial map handed out while the scan still runs.
+    pub complete: bool,
+    /// Every folder directly in the home directory of [`HOME_MIN_BYTES`] or
+    /// more, largest first, with what it is and whether it is safe to
+    /// clear: where the rest of the disk went.
+    pub home: Vec<HomeDir>,
+}
+
+/// A folder directly in the home directory, measured.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HomeDir {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// What it holds.
+    pub what: String,
+    /// Whether and how space can be freed there.
+    pub safe: String,
+}
+
+/// Home folders smaller than this are left out of [`DiskMap::home`].
+pub const HOME_MIN_BYTES: u64 = 1 << 30;
+
+/// What a folder in the home directory is, and whether it is safe to clear.
+pub fn describe_home(name: &str) -> (&'static str, &'static str) {
+    match name {
+        ".tart" => (
+            "Tart virtual machines (vms/) and pulled images (cache/)",
+            "cache: prune key `tart`; VMs: only you delete them (`tart delete`)",
+        ),
+        ".gemini" => (
+            "Gemini CLI and Antigravity data; antigravity/worktrees holds agent worktrees",
+            "worktrees are swept like other agent worktrees; leave the rest",
+        ),
+        ".codex" => (
+            "Codex sessions, logs and worktrees",
+            "worktrees are swept like other agent worktrees; leave the rest",
+        ),
+        ".claude" => (
+            "Claude Code settings, session transcripts and worktree backups",
+            "keep; old transcripts and backups can go by hand",
+        ),
+        ".cursor" => ("Cursor settings, extensions and worktrees", "keep"),
+        ".colima" => (
+            "Colima container VM disks",
+            "free space inside with `docker system prune`",
+        ),
+        ".docker" => (
+            "Docker CLI config and buildx cache",
+            "`docker buildx prune`",
+        ),
+        ".android" => ("Android emulator images (avd/)", "delete unused emulators"),
+        ".gradle" => (
+            "Gradle caches and wrappers",
+            "rebuildable; `rm -rf ~/.gradle/caches`",
+        ),
+        ".cargo" => (
+            "Rust crates and installed binaries",
+            "registry/ and git/ are rebuildable",
+        ),
+        ".rustup" => ("Rust toolchains", "`rustup toolchain uninstall <old>`"),
+        ".npm" => ("npm cache", "prune key `npm`"),
+        ".bun" => ("bun and its install cache", "prune key `bun`"),
+        ".pnpm-store" => ("pnpm store", "`pnpm store prune`"),
+        ".cache" => (
+            "tool caches (uv, Hugging Face, pre-commit, …)",
+            "mostly rebuildable",
+        ),
+        ".ollama" => ("Ollama models", "`ollama rm <model>`"),
+        ".local" => (
+            "user-installed tools and their data",
+            "check before deleting",
+        ),
+        ".Trash" => ("the Trash", "empty the Trash"),
+        "Library" => (
+            "macOS app data: caches, simulators, containers, mail",
+            "see the categories for the parts that can be cleared",
+        ),
+        "Developer" | "dev" | "src" | "code" | "projects" | "repos" => (
+            "your repositories and their agent worktrees",
+            "worktrees: plan_worktree_sweep; build caches: plan_cache_cleanup",
+        ),
+        "Downloads" | "Documents" | "Desktop" | "Movies" | "Music" | "Pictures" => {
+            ("your files", "yours; Mulchie never deletes them")
+        }
+        n if n.starts_with('.') => (
+            "an app's or tool's data folder (a database, VMs, a cache)",
+            "check what writes it before deleting",
+        ),
+        _ => (
+            "your files or an app's",
+            "yours; Mulchie never deletes them",
+        ),
+    }
+}
+
+/// The real folders directly in the home directory (no links).
+fn home_folders(paths: &Paths) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(&paths.home) else {
+        return Vec::new();
+    };
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()))
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
 }
 
 struct CatDef {
@@ -235,7 +371,13 @@ struct CatDef {
 struct Prune {
     bin: &'static str,
     args: &'static [&'static str],
+    /// Any running process of these tools refuses the prune.
     busy: &'static [&'static str],
+    /// These tools refuse it only while running one of the subcommands
+    /// that write to the cache: `bun install`, not `bun run dev`. On a
+    /// machine full of agents some `bun` or `pnpm` always runs, so refusing
+    /// on any of them meant the prune never ran.
+    writers: &'static [(&'static str, &'static [&'static str])],
 }
 
 const fn prune(
@@ -243,7 +385,119 @@ const fn prune(
     args: &'static [&'static str],
     busy: &'static [&'static str],
 ) -> Option<Prune> {
-    Some(Prune { bin, args, busy })
+    Some(Prune {
+        bin,
+        args,
+        busy,
+        writers: &[],
+    })
+}
+
+const fn prune_w(
+    bin: &'static str,
+    args: &'static [&'static str],
+    busy: &'static [&'static str],
+    writers: &'static [(&'static str, &'static [&'static str])],
+) -> Option<Prune> {
+    Some(Prune {
+        bin,
+        args,
+        busy,
+        writers,
+    })
+}
+
+/// npm subcommands that write `~/.npm`.
+const NPM_WRITES: &[&str] = &[
+    "install",
+    "i",
+    "ci",
+    "add",
+    "update",
+    "up",
+    "uninstall",
+    "remove",
+    "rm",
+    "un",
+    "exec",
+    "x",
+    "cache",
+    "dedupe",
+    "pack",
+    "publish",
+    "rebuild",
+    "link",
+    "init",
+    "create",
+];
+/// bun subcommands that write its install cache.
+const BUN_WRITES: &[&str] = &[
+    "install", "i", "add", "a", "remove", "rm", "update", "upgrade", "x", "create", "c", "link",
+    "unlink", "pm", "patch", "outdated", "publish", "init",
+];
+/// pnpm subcommands that write its store.
+const PNPM_WRITES: &[&str] = &[
+    "install",
+    "i",
+    "add",
+    "update",
+    "up",
+    "upgrade",
+    "remove",
+    "rm",
+    "uninstall",
+    "un",
+    "dlx",
+    "fetch",
+    "import",
+    "rebuild",
+    "rb",
+    "store",
+    "link",
+    "ln",
+    "unlink",
+    "patch",
+    "patch-commit",
+    "dedupe",
+    "prune",
+    "create",
+    "setup",
+    "env",
+    "self-update",
+    "deploy",
+];
+/// tart subcommands that write its image cache.
+const TART_WRITES: &[&str] = &["pull", "clone", "push", "prune", "create"];
+
+/// Whether `p` is a process that must not run while `pr` runs: one of
+/// `pr.busy`, or one of `pr.writers` running a subcommand that writes the
+/// cache. A process whose command line could not be read counts as
+/// writing.
+fn blocks_prune(p: &crate::process::ProcFacts, pr: &Prune) -> bool {
+    if is_tool(p, pr.busy) {
+        return true;
+    }
+    pr.writers.iter().any(|(tool, subs)| {
+        is_tool(p, &[tool])
+            && (p.cmd.len() < 2 || subcommand(&p.cmd, tool).is_some_and(|w| subs.contains(&w)))
+    })
+}
+
+/// The first word of `cmd` after the program that is not an option or a
+/// path to the tool itself (`node …/npm-cli.js install` gives `install`).
+/// `None` when there is none (`bun` alone, a REPL).
+fn subcommand<'a>(cmd: &'a [String], tool: &str) -> Option<&'a str> {
+    cmd.iter()
+        .skip(1)
+        .map(String::as_str)
+        .filter(|w| !w.starts_with('-'))
+        .find(|w| {
+            let base = Path::new(w)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            !(w.contains('/') && (base == tool || base.starts_with(&format!("{tool}-"))))
+        })
 }
 
 /// Longest a package-manager prune may run before its process group is killed.
@@ -295,10 +549,11 @@ fn categories_for_os(paths: &Paths, macos: bool) -> Vec<CatDef> {
             "npm cache",
             home.join(".npm"),
             "npm cache clean --force",
-            prune(
+            prune_w(
                 "npm",
                 &["cache", "clean", "--force"],
-                &["npm", "npx", "npm-cli"],
+                &["npx"],
+                &[("npm", NPM_WRITES), ("npm-cli", NPM_WRITES)],
             ),
         ),
         c(
@@ -306,7 +561,12 @@ fn categories_for_os(paths: &Paths, macos: bool) -> Vec<CatDef> {
             "bun install cache",
             home.join(".bun/install/cache"),
             "bun pm cache rm",
-            prune("bun", &["pm", "cache", "rm"], &["bun", "bunx"]),
+            prune_w(
+                "bun",
+                &["pm", "cache", "rm"],
+                &["bunx"],
+                &[("bun", BUN_WRITES)],
+            ),
         ),
         c(
             "uv",
@@ -342,6 +602,47 @@ fn categories_for_os(paths: &Paths, macos: bool) -> Vec<CatDef> {
             None,
         ),
         c(
+            "tart",
+            "Tart image cache",
+            home.join(".tart/cache"),
+            "OCI and IPSW images Tart pulled; `tart prune` removes the cache, never a VM",
+            // Caches only, and only what Tart has not used for a day.
+            prune_w(
+                "tart",
+                &["prune", "--entries=caches", "--older-than=1"],
+                &[],
+                &[("tart", TART_WRITES)],
+            ),
+        ),
+        c(
+            "tart_vms",
+            "Tart VMs",
+            home.join(".tart/vms"),
+            "virtual machines; only you delete one (`tart delete <name>`)",
+            None,
+        ),
+        c(
+            "colima",
+            "Colima VMs",
+            home.join(".colima"),
+            "container VM disks; `docker system prune` inside frees space",
+            None,
+        ),
+        c(
+            "android_avd",
+            "Android emulators",
+            home.join(".android/avd"),
+            "emulator images; delete unused ones in Android Studio",
+            None,
+        ),
+        c(
+            "gradle",
+            "Gradle caches",
+            home.join(".gradle/caches"),
+            "rebuilt by the next Gradle build",
+            None,
+        ),
+        c(
             "claude_backups",
             "Worktree backups",
             home.join(".claude/worktree-backups"),
@@ -356,7 +657,14 @@ fn categories_for_os(paths: &Paths, macos: bool) -> Vec<CatDef> {
             None,
         ),
     ];
-    let pnpm = prune("pnpm", &["store", "prune"], &["pnpm", "pnpx"]);
+    // `pnpm store prune` removes only packages no project references; it is
+    // held back only while pnpm installs.
+    let pnpm = prune_w(
+        "pnpm",
+        &["store", "prune"],
+        &["pnpx"],
+        &[("pnpm", PNPM_WRITES)],
+    );
     let yarn = prune("yarn", &["cache", "clean"], &["yarn"]);
     let pip = prune("pip3", &["cache", "purge"], &["pip", "pip3"]);
     let brew = prune("brew", &["cleanup", "--prune=7"], &["brew"]);
@@ -407,6 +715,20 @@ fn categories_for_os(paths: &Paths, macos: bool) -> Vec<CatDef> {
                     &["simctl", "delete", "unavailable"],
                     &["simulator", "simctl", "launchd_sim"],
                 ),
+            ),
+            c(
+                "android_sdk",
+                "Android SDK",
+                lib.join("Android/sdk"),
+                "SDK platforms and system images; remove old ones in the SDK Manager",
+                None,
+            ),
+            c(
+                "xcode_device_support",
+                "Xcode device support",
+                lib.join("Developer/Xcode/iOS DeviceSupport"),
+                "symbols for devices once connected; safe to delete old versions",
+                None,
             ),
             c(
                 "docker",
@@ -505,112 +827,375 @@ pub fn scan_with(
     memo: &mut ScanMemo,
     quiet: bool,
 ) -> DiskMap {
-    let prev: &ScanMemo = memo;
+    scan_progress(cfg, paths, busy_cwds, now, memo, quiet, &|_| {})
+}
+
+/// How often [`scan_progress`] hands out a partial map while it works.
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+
+/// One repository's `git worktree list`, read once per scan.
+struct Listed {
+    repo: PathBuf,
+    repo_name: String,
+    merge: crate::merged::RepoMerge,
+    entries: Vec<git::WorktreeEntry>,
+}
+
+/// [`scan_with`], calling `progress` with a partial map as it goes, so a
+/// first scan on a busy machine is useful long before it ends:
+///
+/// 1. **List**: every repository's `git worktree list` (cheap). The map
+///    then holds every worktree, with the last scan's figures where the
+///    memo has them and `measured: false` (never sweepable) where it does
+///    not.
+/// 2. **Judge**: per worktree, not per repository (one repository may hold
+///    a hundred), `git status`, the last commit, and the newest file outside
+///    caches, which [`crate::measure::newest_tree`] finds without entering
+///    `node_modules`. Every verdict, and so every sweep candidate, is known
+///    after this phase. Sizes are the last scan's until the next phase.
+/// 3. **Size**: the full walk of each judged worktree and every store, at
+///    background priority (the disk I/O is throttled behind everything
+///    else's).
+///
+/// A worktree the memo shows unchanged skips phases 2 and 3.
+pub fn scan_progress(
+    cfg: &Config,
+    paths: &Paths,
+    busy_cwds: &[PathBuf],
+    now: u64,
+    memo: &mut ScanMemo,
+    quiet: bool,
+    progress: &(dyn Fn(&DiskMap) + Sync),
+) -> DiskMap {
+    let prev: ScanMemo = memo.clone();
     let start = std::time::Instant::now();
+    let workers = if quiet { QUIET_WORKERS } else { REPO_WORKERS };
     let cats: Vec<CatDef> = categories_for(paths)
         .into_iter()
         .filter(|c| c.path.exists())
         .collect();
-    let repos = find_repos(cfg, paths);
-    // A bounded pool: at most REPO_WORKERS repositories at once.
-    let queue = Mutex::new(repos.iter());
 
-    let cat_queue = Mutex::new(cats.iter());
-    let workers = if quiet { QUIET_WORKERS } else { REPO_WORKERS };
-    let (cat_out, wt_out) = std::thread::scope(|s| {
-        // A requested scan measures every store at once; the periodic one,
-        // one at a time.
-        let ch: Vec<_> = (0..if quiet { 1 } else { cats.len() })
-            .map(|_| {
-                let cat_queue = &cat_queue;
-                s.spawn(move || {
-                    let _bg = quiet.then(Background::enter);
-                    let mut out = Vec::new();
-                    loop {
-                        let next = cat_queue.lock().unwrap_or_else(|e| e.into_inner()).next();
-                        let Some(c) = next else { break };
-                        let mark = mtime(&c.path);
-                        let known = prev.stores.get(&c.path).filter(|m| {
-                            m.mark == mark && now.saturating_sub(m.at_unix) < REMEASURE_SECS
-                        });
-                        let size = match known {
-                            Some(m) => m.clone(),
-                            None => SizeMemo {
-                                at_unix: now,
-                                bytes: dir_size(&c.path),
-                                mark,
-                                in_use: false,
-                            },
-                        };
-                        let cat = Category {
-                            key: c.key.to_string(),
-                            name: c.name.to_string(),
-                            path: c.path.clone(),
-                            bytes: size.bytes,
-                            hint: c.hint.to_string(),
-                            prunable: c.prune.is_some(),
-                        };
-                        out.push((cat, size));
+    // 1. List.
+    let repos = find_repos(cfg, paths);
+    let listed: Vec<Listed> = pool(&repos, workers, false, |r| {
+        let entries = git::worktree_list(paths, r).ok()?;
+        Some(Listed {
+            repo: r.clone(),
+            repo_name: file_name_of(r),
+            merge: crate::merged::RepoMerge::read(paths, r),
+            entries: entries.into_iter().skip(1).filter(|e| !e.bare).collect(),
+        })
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let tasks: Vec<(usize, usize)> = listed
+        .iter()
+        .enumerate()
+        .flat_map(|(i, l)| (0..l.entries.len()).map(move |j| (i, j)))
+        .collect();
+    let in_use: Vec<bool> = tasks
+        .iter()
+        .map(|&(i, j)| {
+            let e = &listed[i].entries[j];
+            let canon = e.path.canonicalize().unwrap_or_else(|_| e.path.clone());
+            !e.prunable && e.path.is_dir() && any_cwd_in(busy_cwds, &canon, false)
+        })
+        .collect();
+    // What each worktree's row is built from, as the scan learns it.
+    let mut state: Vec<Option<WorktreeMemo>> = tasks
+        .iter()
+        .map(|&(i, j)| prev.worktrees.get(&listed[i].entries[j].path).cloned())
+        .collect();
+    let mut judged = vec![false; tasks.len()];
+    let stores: Mutex<Vec<(Category, SizeMemo)>> = Mutex::new(Vec::new());
+    // The stores, then every folder in the home directory (largest work last).
+    let homes = home_folders(paths);
+    let home_sizes: Mutex<Vec<(PathBuf, SizeMemo)>> = Mutex::new(Vec::new());
+    let build = |state: &[Option<WorktreeMemo>], judged: &[bool], done: bool| -> DiskMap {
+        let mut rows: Vec<(Worktree, Option<WorktreeMemo>)> = tasks
+            .iter()
+            .enumerate()
+            .map(|(k, &(i, j))| {
+                let l = &listed[i];
+                let m = state[k].as_ref();
+                let mut w = row(&l.entries[j], l, m, in_use[k], cfg, paths, now, judged[k]);
+                if !judged[k] {
+                    w.measured = false;
+                    w.sweepable = false;
+                    w.verdict = match m {
+                        Some(_) => format!("{} (last scan; checking again)", w.verdict),
+                        None => "not checked yet; the scan is still running".to_string(),
+                    };
+                }
+                (w, None)
+            })
+            .collect();
+        workflow_runs(&mut rows, now);
+        let mut categories: Vec<Category> =
+            lock_or(&stores).iter().map(|(c, _)| c.clone()).collect();
+        if !done {
+            for c in &cats {
+                if categories.iter().all(|x| x.path != c.path) {
+                    if let Some(m) = prev.stores.get(&c.path) {
+                        categories.push(category(c, m.bytes));
                     }
-                    out
+                }
+            }
+        }
+        let mut worktrees: Vec<Worktree> = rows.into_iter().map(|(w, _)| w).collect();
+        let measured: Vec<(PathBuf, u64)> = lock_or(&home_sizes)
+            .iter()
+            .map(|(p, m)| (p.clone(), m.bytes))
+            .collect();
+        let mut home: Vec<HomeDir> = homes
+            .iter()
+            .filter_map(|h| {
+                let bytes = measured
+                    .iter()
+                    .find(|(p, _)| p == h)
+                    .map(|(_, b)| *b)
+                    .or_else(|| prev.stores.get(h).map(|m| m.bytes))?;
+                let (what, safe) = describe_home(&file_name_of(h));
+                (bytes >= HOME_MIN_BYTES).then(|| HomeDir {
+                    path: h.to_path_buf(),
+                    bytes,
+                    what: what.to_string(),
+                    safe: safe.to_string(),
                 })
             })
             .collect();
-        let wh: Vec<_> = (0..workers.min(repos.len()))
-            .map(|_| {
-                let queue = &queue;
-                s.spawn(move || {
-                    let _bg = quiet.then(Background::enter);
-                    let mut out = Vec::new();
-                    loop {
-                        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
-                        let Some(r) = next else { break };
-                        out.extend(repo_worktrees(r, busy_cwds, cfg, paths, now, prev));
+        home.sort_by_key(|h| std::cmp::Reverse(h.bytes));
+        categories.retain(|c| c.bytes > 0);
+        categories.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+        worktrees.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+        let worktree_bytes = worktrees.iter().map(|w| w.bytes).sum();
+        let sweepable_bytes = worktrees
+            .iter()
+            .filter(|w| w.sweepable)
+            .map(|w| w.bytes)
+            .sum();
+        DiskMap {
+            at_unix: now,
+            took_ms: start.elapsed().as_millis() as u64,
+            categories,
+            worktrees,
+            worktree_bytes,
+            sweepable_bytes,
+            complete: done,
+            home,
+        }
+    };
+    progress(&build(&state, &judged, false));
+
+    let measure_list: Vec<(&Path, Option<&CatDef>)> = cats
+        .iter()
+        .map(|c| (c.path.as_path(), Some(c)))
+        .chain(homes.iter().map(|h| (h.as_path(), None)))
+        .collect();
+    let cat_queue = Mutex::new(measure_list.iter());
+    let queue = Mutex::new(0usize);
+    let order: Vec<usize> = (0..tasks.len()).collect();
+    let to_size: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let size_next = Mutex::new(0usize);
+    std::thread::scope(|s| {
+        // The stores, beside the worktrees: one at a time for the periodic
+        // scan, every one at once for a requested scan.
+        for _ in 0..if quiet {
+            1
+        } else {
+            cats.len().clamp(1, REPO_WORKERS)
+        } {
+            let (cat_queue, stores, prev, home_sizes) = (&cat_queue, &stores, &prev, &home_sizes);
+            s.spawn(move || {
+                let _bg = Background::enter();
+                loop {
+                    let next = lock_or(cat_queue).next().copied();
+                    let Some((path, cat)) = next else { break };
+                    let mark = mtime(path);
+                    let size = match prev.stores.get(path).filter(|m| {
+                        m.mark == mark && now.saturating_sub(m.at_unix) < REMEASURE_SECS
+                    }) {
+                        Some(m) => m.clone(),
+                        None => SizeMemo {
+                            at_unix: now,
+                            bytes: dir_size(path),
+                            mark,
+                            in_use: false,
+                        },
+                    };
+                    match cat {
+                        Some(c) => lock_or(stores).push((category(c, size.bytes), size)),
+                        None => lock_or(home_sizes).push((path.to_path_buf(), size)),
                     }
-                    out
-                })
-            })
-            .collect();
-        let cats: Vec<(Category, SizeMemo)> = ch
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .flatten()
-            .collect();
-        let wts: Vec<(Worktree, Option<WorktreeMemo>)> = wh
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .flatten()
-            .collect();
-        (cats, wts)
+                }
+            });
+        }
+
+        // 2. Judge, then 3. size: one pool over worktrees, each result sent
+        // back so this thread can hand out partial maps.
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, bool, WorktreeMemo)>();
+        for _ in 0..workers.min(tasks.len()) {
+            let (tx, queue, order) = (tx.clone(), &queue, &order);
+            let (listed, tasks, in_use, prev) = (&listed, &tasks, &in_use, &prev);
+            s.spawn(move || {
+                // Phase 2 at normal priority: it is small, and background
+                // I/O on a busy disk can wait for hours.
+                loop {
+                    let k = {
+                        let mut q = lock_or(queue);
+                        let k = *q;
+                        *q += 1;
+                        k
+                    };
+                    let Some(&k) = order.get(k) else { break };
+                    let (i, j) = tasks[k];
+                    if let Some((m, fresh)) = judge(
+                        &listed[i],
+                        &listed[i].entries[j],
+                        in_use[k],
+                        paths,
+                        now,
+                        prev,
+                    ) {
+                        if tx.send((k, fresh, m)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut last = std::time::Instant::now();
+        for (k, fresh, m) in rx {
+            state[k] = Some(m);
+            judged[k] = true;
+            if !fresh {
+                lock_or(&to_size).push(k);
+            }
+            if last.elapsed() >= PROGRESS_EVERY {
+                progress(&build(&state, &judged, false));
+                last = std::time::Instant::now();
+            }
+        }
+        // A worktree git listed but that is not on disk has nothing to judge.
+        for (k, &(i, j)) in tasks.iter().enumerate() {
+            let e = &listed[i].entries[j];
+            if e.prunable || !e.path.is_dir() {
+                judged[k] = true;
+                state[k] = None;
+            }
+        }
+        progress(&build(&state, &judged, false));
+
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, crate::measure::Measure)>();
+        let pending = lock_or(&to_size).len();
+        for _ in 0..workers.min(pending) {
+            let (tx, size_next, listed, tasks, to_size) =
+                (tx.clone(), &size_next, &listed, &tasks, &to_size);
+            s.spawn(move || {
+                let _bg = Background::enter();
+                loop {
+                    let next = {
+                        let mut n = lock_or(size_next);
+                        *n += 1;
+                        lock_or(to_size).get(*n - 1).copied()
+                    };
+                    let Some(k) = next else { break };
+                    let (i, j) = tasks[k];
+                    let m = measure_tree(&listed[i].entries[j].path, usize::MAX);
+                    if tx.send((k, m)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (k, size) in rx {
+            if let Some(m) = state[k].as_mut() {
+                m.bytes = size.bytes;
+                m.cache_bytes = size.cache_bytes;
+                m.sized = true;
+            }
+            if last.elapsed() >= PROGRESS_EVERY {
+                progress(&build(&state, &judged, false));
+                last = std::time::Instant::now();
+            }
+        }
     });
-    memo.stores = cat_out
+
+    memo.stores = lock_or(&stores)
         .iter()
         .map(|(c, m)| (c.path.clone(), m.clone()))
+        .chain(lock_or(&home_sizes).iter().cloned())
         .collect();
-    memo.worktrees = wt_out
+    memo.worktrees = tasks
         .iter()
-        .filter_map(|(w, m)| Some((w.path.clone(), m.clone()?)))
+        .enumerate()
+        .filter_map(|(k, &(i, j))| {
+            let m = state[k].clone().filter(|m| m.sized)?;
+            Some((listed[i].entries[j].path.clone(), m))
+        })
         .collect();
-    let mut categories: Vec<Category> = cat_out.into_iter().map(|(c, _)| c).collect();
-    let mut worktrees: Vec<Worktree> = wt_out.into_iter().map(|(w, _)| w).collect();
+    let map = build(&state, &judged, true);
+    progress(&map);
+    map
+}
 
-    categories.retain(|c| c.bytes > 0);
-    categories.sort_by_key(|a| std::cmp::Reverse(a.bytes));
-    worktrees.sort_by_key(|a| std::cmp::Reverse(a.bytes));
-    let worktree_bytes = worktrees.iter().map(|w| w.bytes).sum();
-    let sweepable_bytes = worktrees
-        .iter()
-        .filter(|w| w.sweepable)
-        .map(|w| w.bytes)
-        .sum();
-    DiskMap {
-        at_unix: now,
-        took_ms: start.elapsed().as_millis() as u64,
-        categories,
-        worktrees,
-        worktree_bytes,
-        sweepable_bytes,
+fn lock_or<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn file_name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn category(c: &CatDef, bytes: u64) -> Category {
+    Category {
+        key: c.key.to_string(),
+        name: c.name.to_string(),
+        path: c.path.clone(),
+        bytes,
+        hint: c.hint.to_string(),
+        prunable: c.prune.is_some(),
     }
+}
+
+/// Run `f` over `items` on up to `workers` threads, results in order.
+fn pool<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    background: bool,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let next = Mutex::new(0usize);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..workers.min(items.len()).max(1) {
+            let (next, out, f) = (&next, &out, &f);
+            s.spawn(move || {
+                let _bg = background.then(Background::enter);
+                loop {
+                    let k = {
+                        let mut n = lock_or(next);
+                        let k = *n;
+                        *n += 1;
+                        k
+                    };
+                    let Some(item) = items.get(k) else { break };
+                    let r = f(item);
+                    lock_or(out)[k] = Some(r);
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn find_repos(cfg: &Config, paths: &Paths) -> Vec<PathBuf> {
@@ -655,185 +1240,210 @@ fn walk_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn repo_worktrees(
-    repo: &Path,
-    busy_cwds: &[PathBuf],
-    cfg: &Config,
+/// Phase 2 of [`scan_progress`] for one worktree: the memo's figures when it
+/// shows no sign of change (`true`), else `git status`, the last commit and
+/// the newest file outside caches, with the last known size kept until
+/// phase 3 measures it (`false`). `None` for a worktree not on disk.
+fn judge(
+    l: &Listed,
+    e: &git::WorktreeEntry,
+    in_use: bool,
     paths: &Paths,
     now: u64,
     prev: &ScanMemo,
-) -> Vec<(Worktree, Option<WorktreeMemo>)> {
-    let Ok(entries) = git::worktree_list(paths, repo) else {
-        return Vec::new();
+) -> Option<(WorktreeMemo, bool)> {
+    let path = &e.path;
+    if e.prunable || !path.is_dir() {
+        return None;
+    }
+    let mark = (mtime(path), mtime(&git_index(&l.repo, path)));
+    if let Some(m) = prev
+        .worktrees
+        .get(path)
+        .filter(|m| m.fresh(now, &e.head, mark, in_use))
+    {
+        let mut m = m.clone();
+        // Cheap, and a Claude Code session may have started, or the remote
+        // caught up, since.
+        m.extra = crate::activity::extra_activity(paths, path);
+        m.pushed =
+            m.status_error.is_none() && m.dirty_files == 0 && crate::activity::pushed(paths, path);
+        return Some((m, true));
+    }
+    let (newest, complete) = crate::measure::newest_tree(path, ACTIVITY_BUDGET);
+    let (dirty_files, status_error) = match git(
+        paths,
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
+    ) {
+        Ok(s) => (s.lines().filter(|l| !l.is_empty()).count(), None),
+        Err(e) => (0, Some(e.to_string())),
     };
-    let merge = crate::merged::RepoMerge::read(paths, repo);
+    let last_commit_unix = git(paths, path, &["log", "-1", "--format=%ct", "HEAD"])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let old = prev.worktrees.get(path);
+    let pushed = status_error.is_none() && dirty_files == 0 && crate::activity::pushed(paths, path);
+    Some((
+        WorktreeMemo {
+            at_unix: now,
+            head: e.head.clone(),
+            mark: (mtime(path), mtime(&git_index(&l.repo, path))),
+            in_use,
+            bytes: old.map_or(0, |m| m.bytes),
+            cache_bytes: old.map_or(0, |m| m.cache_bytes),
+            sized: false,
+            dirty_files,
+            status_error,
+            last_commit_unix,
+            newest,
+            activity_unknown: !complete,
+            extra: crate::activity::extra_activity(paths, path),
+            pushed,
+        },
+        false,
+    ))
+}
 
-    let repo_name = repo
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mut rows = entries
-        .into_iter()
-        .skip(1)
-        .filter(|e| !e.bare)
-        .map(|e| {
-            let path = e.path.clone();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let missing = e.prunable;
-            let exists = !missing && path.is_dir();
-            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-            let in_use = exists && any_cwd_in(busy_cwds, &canon, false);
-            let agent = is_agent_worktree(&path);
-            let measured = exists.then(|| {
-                let mark = (mtime(&path), mtime(&git_index(repo, &path)));
-                if let Some(m) = prev
-                    .worktrees
-                    .get(&path)
-                    .filter(|m| m.fresh(now, &e.head, mark, in_use))
-                {
-                    return m.clone();
-                }
-                // One walk gives the size and the newest change.
-                let walk = measure_tree(&path, ACTIVITY_BUDGET);
-                let (dirty_files, status_error) = match git(
-                    paths,
-                    &path,
-                    &[
-                        "status",
-                        "--porcelain=v1",
-                        "--untracked-files=all",
-                        "--ignore-submodules=all",
-                    ],
-                ) {
-                    Ok(s) => (s.lines().filter(|l| !l.is_empty()).count(), None),
-                    Err(e) => (0, Some(e.to_string())),
-                };
-                let last_commit_unix = git(paths, &path, &["log", "-1", "--format=%ct", "HEAD"])
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(0);
-                WorktreeMemo {
-                    at_unix: now,
-                    head: e.head.clone(),
-                    // Read again: `git status` may refresh the index.
-                    mark: (mtime(&path), mtime(&git_index(repo, &path))),
-                    in_use,
-                    bytes: walk.bytes,
-                    dirty_files,
-                    status_error,
-                    last_commit_unix,
-                    newest: walk.newest,
-                    activity_unknown: !walk.complete,
-                }
-            });
-            let m = measured.as_ref();
-            let bytes = m.map_or(0, |m| m.bytes);
-            let dirty_files = m.map_or(0, |m| m.dirty_files);
-            let status_error = m.and_then(|m| m.status_error.clone());
-            let last_commit_unix = m.map_or(0, |m| m.last_commit_unix);
-            let activity_unknown = m.is_some_and(|m| m.activity_unknown);
-            let last_activity_unix = m.map_or(0, |m| m.newest.max(m.last_commit_unix));
-            let idle_days = now.saturating_sub(last_activity_unix) / 86_400;
-            let locked = e.locked;
-            let known = status_error.is_none();
-            let merged_by = e.branch.as_deref().and_then(|b| {
-                merge.check(paths, b, e.head.as_deref()).or_else(|| {
-                    // Only a clean, unused agent worktree is worth a `gh` call.
-                    (agent && exists && known && !in_use && !locked && dirty_files == 0)
-                        .then(|| {
-                            crate::merged::pull_request(
-                                paths,
-                                repo,
-                                b,
-                                e.head.as_deref(),
-                                cfg.worktree_pr_check,
-                            )
-                        })
-                        .flatten()
+/// The row for one worktree from what the scan knows of it (`m`, `None` for
+/// one not on disk or not measured yet). `checked` is false for a row built
+/// from the last scan's memo while this one runs: no `gh` or remote check
+/// is made for it, and the caller marks it unmeasured.
+#[allow(clippy::too_many_arguments)]
+fn row(
+    e: &git::WorktreeEntry,
+    l: &Listed,
+    m: Option<&WorktreeMemo>,
+    in_use: bool,
+    cfg: &Config,
+    paths: &Paths,
+    now: u64,
+    checked: bool,
+) -> Worktree {
+    let repo = &l.repo;
+    let path = e.path.clone();
+    let name = file_name_of(&path);
+    let missing = e.prunable;
+    let exists = !missing && path.is_dir();
+    let agent = is_agent_worktree(&path);
+    let bytes = m.map_or(0, |m| m.bytes);
+    let cache_bytes = m.map_or(0, |m| m.cache_bytes);
+    let dirty_files = m.map_or(0, |m| m.dirty_files);
+    let status_error = m.and_then(|m| m.status_error.clone());
+    let last_commit_unix = m.map_or(0, |m| m.last_commit_unix);
+    let activity_unknown = m.is_some_and(|m| m.activity_unknown);
+    let last_activity_unix = m.map_or(0, |m| m.newest.max(m.last_commit_unix).max(m.extra));
+    let quiet = now.saturating_sub(last_activity_unix);
+    let idle_days = quiet / 86_400;
+    let locked = e.locked;
+    // Unknown until measured: never "clean".
+    let known = status_error.is_none() && (m.is_some() || !exists);
+    let merged_by = e.branch.as_deref().and_then(|b| {
+        l.merge.check(paths, b, e.head.as_deref()).or_else(|| {
+            // Only a clean, unused agent worktree is worth a `gh` call.
+            (checked && agent && exists && known && !in_use && !locked && dirty_files == 0)
+                .then(|| {
+                    crate::merged::pull_request(
+                        paths,
+                        repo,
+                        b,
+                        e.head.as_deref(),
+                        cfg.worktree_pr_check,
+                    )
                 })
-            });
-            let is_merged = merged_by.is_some();
-            let removable = (missing && agent)
-                || (exists && known && !in_use && !locked && dirty_files == 0);
-            // A clean worktree whose branch is merged has nothing left to
-            // lose: offered once it has been quiet for the grace period.
-            let merged_clean = merged_by.is_some_and(|by| {
-                dirty_files == 0
-                    && !activity_unknown
-                    && now.saturating_sub(last_activity_unix)
-                        >= crate::merged::waiver_grace(by, false)
-            });
-            let sweepable = agent
-                && !locked
-                && (missing
-                    || (exists
-                        && known
-                        && !in_use
-                        && !activity_unknown
-                        && (merged_clean || idle_days >= cfg.worktree_idle_days)));
-            let verdict = if let (true, Some(err)) = (exists, status_error.as_deref()) {
-                format!("could not read git status ({err}); left alone")
-            } else if missing && !agent {
-                "directory is gone; not an agent worktree, so it is left for you".to_string()
-            } else if missing {
-                "directory is gone; git marks the entry prunable".to_string()
-            } else if !exists {
-                "directory is missing but git does not mark it prunable".to_string()
-            } else if in_use {
-                "agent or process running here".to_string()
-            } else if locked {
-                "locked by git".to_string()
-            } else if sweepable && dirty_files > 0 {
-                format!("idle {idle_days}d with {dirty_files} uncommitted file(s); removal saves a patch first")
-            } else if dirty_files > 0 {
-                format!("{dirty_files} uncommitted file(s); review before removing")
-            } else if let Some(by) = merged_by {
-                match by {
-                    crate::merged::MergedBy::Ancestor => {
-                        "clean and merged; safe to remove".to_string()
-                    }
-                    by => format!("clean; {}; safe to remove", by.describe()),
-                }
-            } else if sweepable {
-                format!("idle {idle_days}d; branch is kept on removal")
-            } else if activity_unknown && agent {
-                "too many files to tell when it was last used; not swept".to_string()
-            } else {
-                format!("clean; active {idle_days}d ago")
-            };
-            let wt = Worktree {
-                name,
-                path,
-                repo: repo.to_path_buf(),
-                repo_name: repo_name.clone(),
-                branch: e.branch.clone(),
-                detached: e.detached,
-                agent,
-                bytes,
-                last_activity_unix,
-                last_commit_unix,
-                idle_days,
-                dirty_files,
-                merged: is_merged,
-                merged_by,
-                head: e.head.clone(),
-                missing,
-                locked,
-                in_use,
-                removable,
-                sweepable,
-                verdict,
-                status_error,
-                activity_unknown,
-            };
-            (wt, measured)
+                .flatten()
         })
-        .collect::<Vec<_>>();
-    workflow_runs(&mut rows, now);
-    rows
+    });
+    let is_merged = merged_by.is_some();
+    let removable =
+        (missing && agent) || (exists && known && !in_use && !locked && dirty_files == 0);
+    // A clean worktree whose branch is merged has nothing left to lose:
+    // offered once it has been quiet for the grace period.
+    let merged_clean = merged_by.is_some_and(|by| {
+        dirty_files == 0 && !activity_unknown && quiet >= crate::merged::waiver_grace(by, false)
+    });
+    let candidate = agent && exists && known && !in_use && !locked && !activity_unknown;
+    let idle = candidate && (merged_clean || idle_days >= cfg.worktree_idle_days);
+    // Nothing to lose: clean, quiet, and every commit already on the remote.
+    let pushed_clean = checked
+        && candidate
+        && !idle
+        && dirty_files == 0
+        && quiet >= cfg.worktree_pushed_hours.saturating_mul(3600)
+        && m.is_some_and(|m| m.pushed);
+    let sweepable = agent && !locked && (missing || idle || pushed_clean);
+    let verdict = if let (true, Some(err)) = (exists, status_error.as_deref()) {
+        format!("could not read git status ({err}); left alone")
+    } else if missing && !agent {
+        "directory is gone; not an agent worktree, so it is left for you".to_string()
+    } else if missing {
+        "directory is gone; git marks the entry prunable".to_string()
+    } else if !exists {
+        "directory is missing but git does not mark it prunable".to_string()
+    } else if m.is_none() {
+        "not checked yet".to_string()
+    } else if in_use {
+        "agent or process running here".to_string()
+    } else if locked {
+        "locked by git".to_string()
+    } else if sweepable && dirty_files > 0 {
+        format!(
+            "idle {idle_days}d with {dirty_files} uncommitted file(s); removal saves a patch first"
+        )
+    } else if dirty_files > 0 {
+        format!("{dirty_files} uncommitted file(s); review before removing")
+    } else if let Some(by) = merged_by {
+        match by {
+            crate::merged::MergedBy::Ancestor => "clean and merged; safe to remove".to_string(),
+            by => format!("clean; {}; safe to remove", by.describe()),
+        }
+    } else if pushed_clean {
+        format!(
+            "clean, every commit pushed, quiet {}h; safe to remove",
+            quiet / 3600
+        )
+    } else if sweepable {
+        format!("idle {idle_days}d; branch is kept on removal")
+    } else if activity_unknown && agent {
+        "too many files to tell when it was last used; not swept".to_string()
+    } else {
+        format!("clean; active {idle_days}d ago")
+    };
+    Worktree {
+        name,
+        path,
+        repo: repo.to_path_buf(),
+        repo_name: l.repo_name.clone(),
+        branch: e.branch.clone(),
+        detached: e.detached,
+        agent,
+        bytes,
+        cache_bytes,
+        last_activity_unix,
+        last_commit_unix,
+        idle_days,
+        dirty_files,
+        merged: is_merged,
+        merged_by,
+        pushed: pushed_clean,
+        head: e.head.clone(),
+        missing,
+        locked,
+        in_use,
+        removable,
+        sweepable,
+        verdict,
+        status_error,
+        activity_unknown,
+        measured: true,
+    }
 }
 
 /// Worktrees of one workflow run (`wf_<run>-<n>`) are judged together: none
@@ -1063,7 +1673,7 @@ fn prune_cache_with(
     if let Some(p) = procs
         .list()
         .into_iter()
-        .find(|p| p.uid == Some(uid) && p.pid != me && is_tool(p, pr.busy))
+        .find(|p| p.uid == Some(uid) && p.pid != me && blocks_prune(p, &pr))
     {
         return PruneResult::refused(
             key,
@@ -1488,5 +2098,177 @@ mod tests {
             std::fs::write(nm.join(format!("m{i}")), "x").unwrap();
         }
         assert!(last_activity_within(d, 20).is_some());
+    }
+
+    /// The first scan on a machine full of agents took minutes before
+    /// anything showed, and the sweep had nothing to plan. Now the list of
+    /// worktrees comes first (never sweepable until judged), and verdicts
+    /// before sizes; `node_modules` counts in the size, apart as cache.
+    #[test]
+    fn a_scan_hands_out_partial_maps_before_it_ends() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths::under(t.path());
+        std::fs::create_dir_all(&paths.home).unwrap();
+        std::fs::create_dir_all(t.path().join("code/repo")).unwrap();
+        let root = t.path().join("code").canonicalize().unwrap();
+        let repo = root.join("repo");
+        git(&paths, &repo, &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        git(&paths, &repo, &["add", "-A"]).unwrap();
+        commit(&paths, &repo, "init");
+        let mut wts = Vec::new();
+        for n in ["agent-a", "agent-b", "agent-c"] {
+            let p = repo.join(".claude/worktrees").join(n);
+            git(
+                &paths,
+                &repo,
+                &["worktree", "add", "-q", "-b", n, p.to_str().unwrap()],
+            )
+            .unwrap();
+            std::fs::create_dir_all(p.join("node_modules/pkg")).unwrap();
+            std::fs::write(p.join("node_modules/pkg/index.js"), vec![7u8; 100_000]).unwrap();
+            wts.push(p);
+        }
+        let cfg = Config {
+            scan_roots: vec![root.clone()],
+            worktree_idle_days: 1,
+            worktree_pr_check: false,
+            ..Config::default()
+        };
+        let later = crate::monitor::now_unix() + 30 * DAY;
+        let seen: Mutex<Vec<DiskMap>> = Mutex::new(Vec::new());
+        let mut memo = ScanMemo::default();
+        let map = scan_progress(&cfg, &paths, &[], later, &mut memo, true, &|m| {
+            seen.lock().unwrap().push(m.clone())
+        });
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.len() >= 3, "list, judged, done: {}", seen.len());
+        let first = &seen[0];
+        assert!(!first.complete && first.worktrees.len() == 3);
+        assert!(first
+            .worktrees
+            .iter()
+            .all(|w| !w.measured && !w.sweepable && w.verdict.starts_with("not checked")));
+        // After judging, before sizing: every verdict is known.
+        let judged = &seen[seen.len() - 2];
+        assert!(!judged.complete);
+        assert!(
+            judged.worktrees.iter().all(|w| w.measured && w.sweepable),
+            "{judged:?}"
+        );
+        assert!(map.complete && seen.last().unwrap().complete);
+        for w in &map.worktrees {
+            assert!(w.sweepable && w.measured, "{w:?}");
+            assert!(w.cache_bytes >= 100_000 && w.bytes > w.cache_bytes, "{w:?}");
+        }
+        // The next scan starts from what this one left: no worktree is
+        // shown unknown even in its first partial map.
+        let seen2: Mutex<Vec<DiskMap>> = Mutex::new(Vec::new());
+        scan_progress(&cfg, &paths, &[], later + 60, &mut memo, true, &|m| {
+            seen2.lock().unwrap().push(m.clone())
+        });
+        let first2 = &seen2.into_inner().unwrap()[0];
+        assert!(
+            first2.worktrees.iter().all(|w| w.cache_bytes >= 100_000),
+            "{first2:?}"
+        );
+    }
+
+    fn proc(name: &str, cmd: &[&str]) -> crate::process::ProcFacts {
+        crate::process::ProcFacts {
+            pid: 42,
+            ppid: 1,
+            uid: Some(501),
+            name: name.into(),
+            exe: None,
+            cmd: cmd.iter().map(|s| s.to_string()).collect(),
+            cwd: None,
+            start_time: 1,
+        }
+    }
+
+    fn prune_of(key: &str) -> Prune {
+        let paths = Paths::under(Path::new("/t"));
+        categories_for_os(&paths, true)
+            .into_iter()
+            .find(|c| c.key == key)
+            .and_then(|c| c.prune)
+            .unwrap()
+    }
+
+    /// Some `bun` or `pnpm` always runs on a machine full of agents, so a
+    /// prune refused while any of them ran never ran. Only an install (or
+    /// another subcommand that writes the cache) holds it back now.
+    #[test]
+    fn only_a_process_writing_the_cache_holds_a_prune_back() {
+        let bun = prune_of("bun");
+        assert!(!blocks_prune(&proc("bun", &["bun", "run", "dev"]), &bun));
+        assert!(!blocks_prune(
+            &proc("bun", &["bun", "--bun", "next", "dev"]),
+            &bun
+        ));
+        assert!(blocks_prune(&proc("bun", &["bun", "install"]), &bun));
+        assert!(blocks_prune(
+            &proc("bun", &["/opt/bun", "--silent", "add", "x"]),
+            &bun
+        ));
+        assert!(blocks_prune(&proc("bunx", &["bunx", "prettier"]), &bun));
+        // A command line that cannot be read counts as writing.
+        assert!(blocks_prune(&proc("bun", &[]), &bun));
+        let pnpm = prune_of("pnpm");
+        assert!(!blocks_prune(&proc("pnpm", &["pnpm", "dev"]), &pnpm));
+        assert!(!blocks_prune(
+            &proc("node", &["node", "/x/pnpm.cjs", "run", "build"]),
+            &pnpm
+        ));
+        assert!(blocks_prune(
+            &proc("pnpm", &["pnpm", "i", "--frozen-lockfile"]),
+            &pnpm
+        ));
+        let npm = prune_of("npm");
+        assert!(!blocks_prune(&proc("npm", &["npm", "run", "dev"]), &npm));
+        assert!(blocks_prune(&proc("npm", &["npm", "ci"]), &npm));
+        // Others keep the old rule: any process of the tool.
+        assert!(blocks_prune(
+            &proc("uv", &["uv", "run", "x"]),
+            &prune_of("uv")
+        ));
+        // Tart: running a VM is fine, pulling an image is not.
+        let tart = prune_of("tart");
+        assert!(!blocks_prune(&proc("tart", &["tart", "run", "vm"]), &tart));
+        assert!(blocks_prune(&proc("tart", &["tart", "pull", "img"]), &tart));
+    }
+
+    #[test]
+    fn tart_prunes_its_cache_and_never_a_vm() {
+        let tart = prune_of("tart");
+        assert_eq!(tart.bin, "tart");
+        assert!(tart.args.contains(&"--entries=caches"), "{:?}", tart.args);
+        assert!(!tart.args.iter().any(|a| a.contains("vms")));
+        let paths = Paths::under(Path::new("/t"));
+        let vms = categories_for_os(&paths, true)
+            .into_iter()
+            .find(|c| c.key == "tart_vms")
+            .unwrap();
+        assert!(vms.prune.is_none());
+    }
+
+    #[test]
+    fn home_folders_say_what_they_are() {
+        assert!(describe_home(".tart").1.contains("only you delete"));
+        assert!(describe_home(".gemini").0.contains("worktrees"));
+        assert!(describe_home("Documents").1.contains("never deletes"));
+        assert!(describe_home(".somedb").1.contains("check"));
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths::under(t.path());
+        std::fs::create_dir_all(paths.home.join(".tart/cache")).unwrap();
+        std::fs::create_dir_all(paths.home.join("Developer")).unwrap();
+        std::os::unix::fs::symlink(paths.home.join("Developer"), paths.home.join("dev")).unwrap();
+        std::fs::write(paths.home.join(".zshrc"), "").unwrap();
+        let v = home_folders(&paths);
+        assert_eq!(
+            v,
+            vec![paths.home.join(".tart"), paths.home.join("Developer")]
+        );
     }
 }

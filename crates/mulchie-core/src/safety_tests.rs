@@ -1017,6 +1017,15 @@ fn agent_worktree_rule() {
     assert!(is_agent_worktree(Path::new("/r/.claude/worktrees/x")));
     assert!(is_agent_worktree(Path::new("/anywhere/agent-7")));
     assert!(!is_agent_worktree(Path::new("/r/feature")));
+    // Other agent apps keep their worktrees under a hidden folder too.
+    assert!(is_agent_worktree(Path::new(
+        "/h/.gemini/antigravity/worktrees/brave-otter"
+    )));
+    assert!(is_agent_worktree(Path::new("/h/.codex/worktrees/a1b2/app")));
+    assert!(is_agent_worktree(Path::new("/h/.cursor/worktrees/app/x")));
+    // The folder itself, and a `worktrees` folder the user made, are not.
+    assert!(!is_agent_worktree(Path::new("/r/.claude/worktrees")));
+    assert!(!is_agent_worktree(Path::new("/h/dev/worktrees/feature")));
 }
 
 #[test]
@@ -2292,4 +2301,110 @@ fn a_workflow_runs_worktrees_wait_for_the_whole_run_then_only_30_minutes() {
     assert!(env
         .git(&repo, &["branch", "--list", "wf_ab12cd-7-1"])
         .contains("wf_ab12cd-7-1"));
+}
+
+/// Agent worktrees churn in days, so a 10-day idle window never caught
+/// them. One with nothing to lose (clean, every commit on the remote, no
+/// process and no Claude Code session in it) goes after
+/// `worktree_pushed_hours`; one with a local commit, or a session that wrote
+/// its transcript lately, waits. The branch is kept either way.
+#[test]
+fn clean_pushed_worktrees_are_swept_after_the_pushed_window() {
+    let mut env = Env::new();
+    env.cfg.worktree_idle_days = 60;
+    env.now = crate::monitor::now_unix() + 40 * 3600;
+    let origin = env._t.path().join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    env.git(&origin, &["init", "-q", "-b", "main"]);
+    env.git(&origin, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    env.git(&origin, &["checkout", "-q", "-b", "feat"]);
+    env.git(&origin, &["commit", "-q", "--allow-empty", "-m", "feature"]);
+    env.git(&origin, &["checkout", "-q", "main"]);
+    let repo = env.root.join("app");
+    env.git(
+        env._t.path(),
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            repo.to_str().unwrap(),
+        ],
+    );
+    let add = |name: &str| {
+        let p = repo.join(".claude/worktrees").join(name);
+        env.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                p.to_str().unwrap(),
+                "origin/feat",
+            ],
+        );
+        p
+    };
+    let pushed = add("agent-pushed");
+    let local = add("agent-local");
+    env.git(
+        &local,
+        &["commit", "-q", "--allow-empty", "-m", "not pushed"],
+    );
+    let held = add("agent-held");
+    let transcripts = crate::activity::claude_project_dir(&env.paths, &held);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    let t = transcripts.join("session.jsonl");
+    std::fs::write(&t, "{}\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&t)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(env.now))
+        .unwrap();
+
+    let map = diskmap::scan(&env.cfg, &env.paths, &[], env.now);
+    let wt = |p: &Path| map.worktrees.iter().find(|w| w.path == *p).unwrap().clone();
+    let p = wt(&pushed);
+    assert!(p.sweepable && p.pushed && !p.merged, "{p:?}");
+    assert!(p.verdict.contains("pushed"), "{}", p.verdict);
+    let l = wt(&local);
+    assert!(!l.sweepable && !l.pushed, "{l:?}");
+    let h = wt(&held);
+    assert!(!h.sweepable && h.idle_days == 0, "{h:?}");
+
+    // A removal plan shows idle days too, sweep or not.
+    let plan = env
+        .gate()
+        .plan(&[env.remove_req(&local, &env.head(&local))]);
+    assert_eq!(plan.items[0].idle_days, Some(1), "{plan:?}");
+
+    let plan = env.gate().plan_sweep(&map.worktrees);
+    assert_eq!(plan.items.len(), 1, "{plan:?}");
+    assert!(plan.items[0].ready, "{plan:?}");
+    assert!(plan.items[0].verdict.contains("pushed"), "{plan:?}");
+    let r = env.gate().execute(&plan.approved(), "t");
+    assert!(done(&r[0]), "{r:?}");
+    assert!(!pushed.exists() && local.exists() && held.exists());
+    assert!(!env
+        .git(&repo, &["branch", "--list", "agent-pushed"])
+        .is_empty());
+
+    // The gate decides for itself.
+    let req = |p: &Path| Request::RemoveWorktree {
+        path: p.to_path_buf(),
+        expected_head: env.head(p),
+        allow_dirty: true,
+        require_idle: true,
+    };
+    for p in [&local, &held] {
+        let r = env.gate().execute_one(&req(p), "t");
+        assert_eq!(reason(&r), Some(SkipReason::NotIdle), "{r:?}");
+    }
+    // Dirty, it is not "nothing to lose" any more.
+    let p2 = add("agent-dirty");
+    std::fs::write(p2.join("wip.txt"), "x").unwrap();
+    let r = env.gate().execute_one(&req(&p2), "t");
+    assert_eq!(reason(&r), Some(SkipReason::NotIdle), "{r:?}");
 }

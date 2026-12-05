@@ -43,7 +43,8 @@ Saves are atomic: Mulchie writes a temporary file and renames it.
 | `scan_roots` | existing folders among `~/Developer`, `~/Projects`, `~/code`, `~/src`, `~/dev`, `~/repos`, `~/work`; otherwise `~` | Where Mulchie looks for repos and caches. Only caches under these roots can be deleted. Paths must be absolute. |
 | `stale_hours` | 24 | A build cache is stale after this many hours without use. |
 | `worktree_target_stale_hours` | 48 | The same window for caches inside worktrees. |
-| `worktree_idle_days` | 10 | A worktree is idle after this many days without file changes or commits. |
+| `worktree_idle_days` | 10 | A worktree is idle after this many days without file changes, commits, checkouts or Claude Code session turns. |
+| `worktree_pushed_hours` | 36 | An agent worktree with nothing to lose (clean, every commit on its upstream or the remote's default branch, no process or Claude Code session in it) is swept after this many quiet hours instead. |
 | `auto_sweep_worktrees` | `false` | Sweep idle agent worktrees automatically. |
 | `worktree_pr_check` | `true` | Ask `gh` (your own login) whether the pull request of a clean, unused agent worktree on a github.com repository was merged or closed at its `HEAD`; if so, a sweep takes it after 30 minutes. `false`: no `gh` calls. |
 | `auto_reclaim` | `false` | Reclaim stale caches automatically when disk is low. |

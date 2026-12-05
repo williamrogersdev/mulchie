@@ -513,6 +513,8 @@ struct WorktreeFacts {
     idle_days: Option<u64>,
     /// The idle window was waived: the branch is merged and the tree clean.
     merged_waiver: Option<crate::merged::MergedBy>,
+    /// The idle window was waived: clean, quiet and every commit pushed.
+    pushed_waiver: bool,
     dirty_files: usize,
     status: String,
     ignored: Vec<String>,
@@ -817,6 +819,12 @@ impl<'a> Gate<'a> {
                         item.ignored_files = f.ignored.len();
                         item.ignored_bytes = f.ignored_bytes;
                         item.would_backup = self.would_backup(&f);
+                        if f.pushed_waiver {
+                            return format!(
+                                "clean, every commit pushed, quiet {}d; removable",
+                                f.idle_days.unwrap_or(0)
+                            );
+                        }
                         match (f.merged_waiver, f.idle_days) {
                             (Some(by), Some(d)) => {
                                 format!("clean, active {d}d ago; {}; removable", by.describe())
@@ -1355,10 +1363,25 @@ impl<'a> Gate<'a> {
         self.busy_check(&canon, false)?;
         let name = file_name(&canon);
         let agent = is_agent_worktree(&canon);
-        let mut idle_days = None;
+        // When it was last used: the newest file outside caches, the last
+        // commit, a checkout or reset (HEAD and its reflog), and a Claude
+        // Code session's transcript. Read for every plan, so a removal plan
+        // shows it too; only a sweep requires it.
+        let last_commit: u64 = git::git(self.paths, &canon, &["log", "-1", "--format=%ct", "HEAD"])
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        let walked = last_activity_checked(&canon);
+        let extra = crate::activity::extra_activity(self.paths, &canon);
+        let quiet = walked.map(|w| self.now.saturating_sub(w.max(last_commit).max(extra)));
+        let mut idle_days = quiet.map(|q| q / 86_400);
         // Set when the idle window is waived because the branch is merged;
         // the worktree must then also be clean.
         let mut merged_waiver: Option<crate::merged::MergedBy> = None;
+        // Set when the idle window is waived because the worktree has
+        // nothing to lose: every commit is on the remote, and it must be
+        // clean and quiet for `worktree_pushed_hours`.
+        let mut pushed_waiver = false;
         if require_idle {
             if !agent {
                 return skip(SkipReason::NotAgent, "sweeps only remove agent worktrees");
@@ -1391,50 +1414,43 @@ impl<'a> Gate<'a> {
                         })
                 })
             };
-            let last_commit: u64 =
-                git::git(self.paths, &canon, &["log", "-1", "--format=%ct", "HEAD"])
-                    .map_err(Self::git_skip)?
-                    .trim()
-                    .parse()
-                    .unwrap_or(0);
-            match last_activity_checked(&canon) {
-                None => {
-                    return skip(
-                        SkipReason::NotIdle,
-                        format!(
-                            "more than {} files; cannot tell when it was last used",
-                            diskmap::ACTIVITY_BUDGET
-                        ),
-                    )
-                }
-                Some(walked) => {
-                    let last = walked.max(last_commit);
-                    let quiet = self.now.saturating_sub(last);
-                    let days = quiet / 86_400;
-                    if days < self.config.worktree_idle_days {
-                        let merged = if quiet >= crate::merged::PR_GRACE_SECS {
-                            merged().filter(|by| {
-                                quiet >= crate::merged::waiver_grace(*by, run_finished)
-                            })
-                        } else {
-                            None
-                        };
-                        match merged {
-                            Some(by) => merged_waiver = Some(by),
-                            None => {
-                                return skip(
-                                    SkipReason::NotIdle,
-                                    format!(
-                                        "active {days}d ago; the idle window is {}d",
-                                        self.config.worktree_idle_days
-                                    ),
-                                )
-                            }
-                        }
+            let Some(quiet) = quiet else {
+                return skip(
+                    SkipReason::NotIdle,
+                    format!(
+                        "more than {} files; cannot tell when it was last used",
+                        diskmap::ACTIVITY_BUDGET
+                    ),
+                );
+            };
+            let days = quiet / 86_400;
+            if days < self.config.worktree_idle_days {
+                let merged = if quiet >= crate::merged::PR_GRACE_SECS {
+                    merged().filter(|by| quiet >= crate::merged::waiver_grace(*by, run_finished))
+                } else {
+                    None
+                };
+                match merged {
+                    Some(by) => merged_waiver = Some(by),
+                    None if quiet >= self.config.worktree_pushed_hours.saturating_mul(3600)
+                        && crate::activity::pushed(self.paths, &canon) =>
+                    {
+                        pushed_waiver = true
                     }
-                    idle_days = Some(days);
+                    None => {
+                        return skip(
+                            SkipReason::NotIdle,
+                            format!(
+                                "active {}; the idle window is {}d ({}h when clean and pushed)",
+                                ago(quiet),
+                                self.config.worktree_idle_days,
+                                self.config.worktree_pushed_hours
+                            ),
+                        )
+                    }
                 }
             }
+            idle_days = Some(days);
         }
         if let Some(sub) = initialized_submodule(self.paths, &canon)? {
             return skip(
@@ -1471,6 +1487,15 @@ impl<'a> Gate<'a> {
         )
         .map_err(Self::git_skip)?;
         let dirty_files = status.lines().filter(|l| !l.is_empty()).count();
+        if dirty_files > 0 && pushed_waiver {
+            return skip(
+                SkipReason::NotIdle,
+                format!(
+                    "pushed, but {dirty_files} uncommitted file(s); the {}d idle window applies",
+                    self.config.worktree_idle_days
+                ),
+            );
+        }
         if dirty_files > 0 && merged_waiver.is_some() {
             return skip(
                 SkipReason::NotIdle,
@@ -1514,6 +1539,7 @@ impl<'a> Gate<'a> {
             detached: entry.detached,
             idle_days,
             merged_waiver,
+            pushed_waiver,
             dirty_files,
             status,
             ignored,
@@ -2374,16 +2400,25 @@ pub fn any_cwd_in(cwds: &[PathBuf], root: &Path, nested: bool) -> bool {
     cwds.iter().any(|c| cwd_in(c, root, nested))
 }
 
-/// Agent worktrees: named `agent-*`, or under a `.claude/worktrees/` directory.
+/// Agent worktrees: named `agent-*`, or below a `worktrees` directory that
+/// is itself inside a hidden directory: Claude Code's
+/// `<repo>/.claude/worktrees/<name>`, Codex's `~/.codex/worktrees/<id>/<repo>`,
+/// Antigravity's `~/.gemini/antigravity/worktrees/<name>`, Cursor's
+/// `~/.cursor/worktrees/…`. A plain `worktrees` folder the user made is not.
 pub fn is_agent_worktree(path: &Path) -> bool {
     if file_name(path).starts_with("agent-") {
         return true;
     }
     let comps: Vec<Component> = path.components().collect();
-    comps
-        .windows(2)
-        .any(|w| w[0].as_os_str() == ".claude" && w[1].as_os_str() == "worktrees")
-        && comps.len() >= 3
+    comps.iter().enumerate().any(|(i, c)| {
+        c.as_os_str() == "worktrees"
+            // Something below it: the worktree, not the folder itself.
+            && i + 1 < comps.len()
+            && comps[..i].iter().any(|a| {
+                let a = a.as_os_str().to_string_lossy();
+                a.len() > 1 && a.starts_with('.') && a != ".."
+            })
+    })
 }
 
 pub fn is_mulchie_process(p: &ProcFacts) -> bool {
@@ -2419,6 +2454,15 @@ pub fn backup_branch_name(name: &str, head: &str) -> String {
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
+}
+
+/// "5h ago" or "3d ago".
+fn ago(secs: u64) -> String {
+    if secs < 2 * 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
 }
 
 fn file_name(p: &Path) -> String {

@@ -89,9 +89,17 @@ impl Env {
     }
 }
 
-/// Set every file under `dir` to a month ago.
+/// Set every file under `dir`, and its worktree's `HEAD` and reflog (a
+/// checkout counts as use), to a month ago.
 fn age(dir: &Path) {
     let then = SystemTime::now() - Duration::from_secs(40 * 86_400);
+    if let Some(g) = mulchie_core::activity::git_dir(dir) {
+        for f in [g.join("HEAD"), g.join("logs/HEAD")] {
+            if let Ok(f) = std::fs::File::options().write(true).open(f) {
+                f.set_modified(then).unwrap();
+            }
+        }
+    }
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).unwrap().flatten() {
