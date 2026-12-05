@@ -266,3 +266,69 @@ fn an_active_issue_saves_its_last_seen_every_few_minutes() {
     book.observe(&[runaway(10, "x")], 100 + SAVE_SEEN_SECS);
     assert!(book.save_if_needed(&paths, 100 + SAVE_SEEN_SECS).unwrap());
 }
+
+#[test]
+fn agent_worktrees_group_by_project() {
+    assert_eq!(
+        project_of(Path::new("/code/app/.claude/worktrees/brave-otter/web")),
+        Path::new("/code/app")
+    );
+    assert_eq!(
+        project_of(Path::new("/h/.codex/worktrees/a1b2/app")),
+        Path::new("/h/.codex/worktrees")
+    );
+    assert_eq!(project_of(Path::new("/code/site")), Path::new("/code/site"));
+    let a = proc_finding(
+        FindingKind::OrphanedProcess,
+        10,
+        "node vite dev",
+        "/code/app/.claude/worktrees/one",
+    );
+    let b = proc_finding(
+        FindingKind::OrphanedProcess,
+        11,
+        "node vite dev",
+        "/code/app/.claude/worktrees/two/web",
+    );
+    assert_eq!(fingerprint(&a).unwrap().0, fingerprint(&b).unwrap().0);
+    let mut book = IssueBook::default();
+    book.observe(&[a], 100);
+    book.observe(&[], 200);
+    book.observe(&[b], 300);
+    let list = book.list(None, false, None);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].occurrences, 2);
+    // The latest worktree is the one shown.
+    assert_eq!(
+        list[0].workspace.as_deref(),
+        Some(Path::new("/code/app/.claude/worktrees/two/web"))
+    );
+}
+
+#[test]
+fn a_gone_issue_settles_and_comes_back_open_not_regressed() {
+    let mut book = IssueBook::default();
+    let f = runaway(10, "node next dev");
+    book.observe(std::slice::from_ref(&f), 1_000);
+    book.observe(&[], 1_000 + SETTLE_SECS - 1);
+    assert_eq!(book.counts().open, 1, "not yet");
+    book.observe(&[], 1_000 + SETTLE_SECS);
+    let all = book.list(None, true, None);
+    assert_eq!(all[0].status, IssueStatus::Resolved);
+    assert!(all[0].auto_resolved);
+    assert_eq!(book.counts().open, 0);
+    // It comes back: open again, quietly.
+    let regressed = book.observe(&[runaway(11, "node next dev")], 1_000 + 2 * SETTLE_SECS);
+    assert!(regressed.is_empty());
+    let i = &book.list(None, false, None)[0];
+    assert_eq!(
+        (i.status, i.auto_resolved, i.regressions),
+        (IssueStatus::Open, false, 0)
+    );
+    // One the user resolved still regresses.
+    let id = i.id.clone();
+    book.set_status(&id, IssueStatus::Resolved, 1_000 + 2 * SETTLE_SECS);
+    book.observe(&[], 1_000 + 2 * SETTLE_SECS + 1);
+    let regressed = book.observe(&[runaway(12, "node next dev")], 1_000 + 3 * SETTLE_SECS);
+    assert_eq!(regressed.len(), 1);
+}

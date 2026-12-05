@@ -15,6 +15,16 @@
 //! - `regressed`: it came back after being resolved.
 //! - `ignored`: still counted, never reported again.
 //!
+//! An open issue with no current finding for [`SETTLE_SECS`] is resolved by
+//! the book itself (`auto_resolved`): a leftover process that went away is
+//! not something to decide about. If it comes back it is open again, quietly,
+//! not `regressed`: nobody said it was fixed.
+//!
+//! The workspace in a fingerprint is the project, not the agent worktree: a
+//! worktree under `<repo>/.claude/worktrees/` counts as `<repo>`, and one
+//! under another agent app's `…/worktrees/` folder as that folder. The same
+//! leftover dev server in fifty short-lived worktrees is one issue.
+//!
 //! Only performance and hygiene findings become issues (the `hygiene`,
 //! `limit` and `performance` categories, without the unreadable paused
 //! list). Security, posture and update findings keep their own lifecycle.
@@ -45,6 +55,8 @@ const MAX_BYTES: u64 = 8 << 20;
 const FORMAT: u32 = 1;
 /// While an issue is active, `last_seen_unix` is saved at least this often.
 const SAVE_SEEN_SECS: u64 = 300;
+/// An open issue with no current finding for this long resolves itself.
+pub const SETTLE_SECS: u64 = 86_400;
 /// Command words that make up a fingerprint, at most.
 const CMD_WORDS: usize = 8;
 
@@ -96,6 +108,10 @@ pub struct Issue {
     pub active: bool,
     /// The latest finding's id (see `GET /v1/findings`).
     pub finding_id: String,
+    /// Resolved by the book after [`SETTLE_SECS`] without a finding, not by
+    /// the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_resolved: bool,
 }
 
 /// Unresolved issues, counted.
@@ -184,10 +200,37 @@ pub fn fingerprint(f: &Finding) -> Option<(String, String, Option<PathBuf>)> {
     let key = format!(
         "{code}\u{1f}{}\u{1f}{culprit}",
         ws.as_deref()
-            .map(|w| w.to_string_lossy())
+            .map(|w| project_of(w).to_string_lossy().to_string())
             .unwrap_or_default()
     );
     Some((format!("{:016x}", fnv1a(key.as_bytes())), culprit, ws))
+}
+
+/// The project an agent worktree belongs to, for grouping: `<repo>` for
+/// `<repo>/.claude/worktrees/<name>/…`, the `worktrees` folder itself for
+/// another agent app's (`~/.codex/worktrees/<id>/…`), and `ws` as it is
+/// for anything else.
+pub fn project_of(ws: &Path) -> PathBuf {
+    let comps: Vec<_> = ws.components().collect();
+    for (i, c) in comps.iter().enumerate() {
+        if c.as_os_str() != "worktrees" || i + 1 >= comps.len() {
+            continue;
+        }
+        let hidden = comps[..i].iter().any(|a| {
+            let a = a.as_os_str().to_string_lossy();
+            a.len() > 1 && a.starts_with('.') && a != ".."
+        });
+        if !hidden {
+            continue;
+        }
+        let end = if i > 0 && comps[i - 1].as_os_str() == ".claude" {
+            i - 1
+        } else {
+            i + 1
+        };
+        return comps[..end].iter().collect();
+    }
+    ws.to_path_buf()
 }
 
 /// A command line as a fingerprint sees it: the first [`CMD_WORDS`] words,
@@ -348,7 +391,7 @@ impl IssueBook {
                 severity: f.severity,
                 title: f.title.clone(),
                 culprit,
-                workspace: ws,
+                workspace: ws.clone(),
                 first_seen_unix: f.first_seen_unix.min(now),
                 last_seen_unix: now,
                 occurrences: 0,
@@ -357,10 +400,15 @@ impl IssueBook {
                 regressions: 0,
                 active: true,
                 finding_id: f.id.clone(),
+                auto_resolved: false,
             });
             if new {
                 issue.occurrences += 1;
-                if issue.status == IssueStatus::Resolved {
+                if issue.status == IssueStatus::Resolved && issue.auto_resolved {
+                    issue.status = IssueStatus::Open;
+                    issue.status_unix = Some(now);
+                    issue.auto_resolved = false;
+                } else if issue.status == IssueStatus::Resolved {
                     issue.status = IssueStatus::Regressed;
                     issue.status_unix = Some(now);
                     issue.regressions += 1;
@@ -375,6 +423,10 @@ impl IssueBook {
             }
             issue.severity = issue.severity.max(f.severity);
             issue.last_seen_unix = now;
+            if issue.workspace != ws {
+                issue.workspace = ws;
+                self.dirty = true;
+            }
             current.insert(f.id.clone(), id);
         }
         let active: HashSet<&String> = current.values().collect();
@@ -382,6 +434,15 @@ impl IssueBook {
             let a = active.contains(&i.id);
             if i.active != a {
                 i.active = a;
+                self.dirty = true;
+            }
+            if !a
+                && i.status == IssueStatus::Open
+                && now.saturating_sub(i.last_seen_unix) >= SETTLE_SECS
+            {
+                i.status = IssueStatus::Resolved;
+                i.status_unix = Some(now);
+                i.auto_resolved = true;
                 self.dirty = true;
             }
         }
@@ -423,9 +484,10 @@ impl IssueBook {
     /// only findings that appear after now as a regression.
     pub fn set_status(&mut self, id: &str, status: IssueStatus, now: u64) -> Option<Issue> {
         let i = self.issues.get_mut(id)?;
-        if i.status != status {
+        if i.status != status || i.auto_resolved {
             i.status = status;
             i.status_unix = Some(now);
+            i.auto_resolved = false;
             self.dirty = true;
         }
         Some(i.clone())

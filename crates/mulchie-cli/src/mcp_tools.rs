@@ -122,8 +122,8 @@ pub fn tool_list() -> Vec<Tool> {
         read(
             "disk_breakdown",
             "Disk breakdown",
-            "Where disk space went: toolchain and package caches, model stores, and every git worktree with size, idle days, uncommitted files and a removal verdict.",
-            json!({}),
+            "Where disk space went: the largest folders in the home directory with what each is and whether it is safe to clear, toolchain and package caches, VM images and model stores, and the git worktrees (agent apps' included) with size, the part of it in caches such as node_modules, idle days, uncommitted files and a removal verdict: totals per worktree folder and the largest ones, or every one with all=true. While the scan runs it returns what is known so far (complete=false).",
+            json!({ "all": { "type": "boolean", "description": "List every worktree instead of the largest 25" } }),
         ),
         read(
             "reclaim_candidates",
@@ -334,7 +334,7 @@ pub fn tool_list() -> Vec<Tool> {
         Tool {
             name: "prune_cache",
             title: "Prune a package manager cache",
-            description: "Run a package manager's own prune command for one cache key from disk_breakdown or diagnose (npm, bun, pnpm, yarn, uv, pip, homebrew, go, simulators). Without execute=true it only shows the cache, its size and what pruning does; show that to the user and call again with execute=true only if they agree. execute=true is refused unless this server showed that preview in the last 30 minutes, and each preview allows one prune. The package manager re-downloads anything it needs later. Refused while that tool is running.",
+            description: "Run a package manager's own prune command for one cache key from disk_breakdown or diagnose (npm, bun, pnpm, yarn, uv, pip, homebrew, go, simulators, tart). Without execute=true it only shows the cache, its size and what pruning does; show that to the user and call again with execute=true only if they agree. execute=true is refused unless this server showed that preview in the last 30 minutes, and each preview allows one prune. The package manager re-downloads anything it needs later. Refused while that tool writes its cache (`bun install`, `pnpm add`, `tart pull`); a dev server or `bun run` does not hold it back.",
             props: json!({
                 "key": { "type": "string", "description": "The cache key" },
                 "execute": { "type": "boolean", "description": "Prune, instead of only showing what would be pruned" }
@@ -1389,13 +1389,7 @@ pub fn call_tool(cx: &mut Ctx, name: &str, a: &Map<String, Value>) -> ToolResult
         }
         "disk_breakdown" => {
             let st = get("/v1/state")?;
-            Ok(json!({
-                "disk_free": st["snapshot"]["disk_free"],
-                "disk_total": st["snapshot"]["disk_total"],
-                "forecast": st["forecast"],
-                "diskmap": st["diskmap"],
-                "scanning": st["scanning"],
-            }))
+            Ok(disk_breakdown(&st, flag("all")))
         }
         "reclaim_candidates" => {
             let st = get("/v1/state")?;
@@ -1883,4 +1877,85 @@ pub fn call_tool(cx: &mut Ctx, name: &str, a: &Map<String, Value>) -> ToolResult
 /// The text for a successful result.
 pub fn text_of(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+/// Worktrees `disk_breakdown` lists by default.
+const BREAKDOWN_WORKTREES: usize = 25;
+
+/// `disk_breakdown`: the disk map in a size an agent can read. Every
+/// worktree folder (the folder holding agent worktrees, or the repository of
+/// a plain one) is totalled; the largest worktrees are listed with the
+/// fields that decide what to do, every one with `all`.
+pub(crate) fn disk_breakdown(st: &Value, all: bool) -> Value {
+    let map = &st["diskmap"];
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let wts: Vec<&Value> = map["worktrees"].as_array().into_iter().flatten().collect();
+    let mut groups: std::collections::BTreeMap<String, (u64, u64, u64, u64, u64)> =
+        Default::default();
+    for w in &wts {
+        let path = w["path"].as_str().unwrap_or("");
+        let folder = std::path::Path::new(path)
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let g = groups.entry(folder).or_default();
+        g.0 += 1;
+        g.1 += n(&w["bytes"]);
+        g.2 += n(&w["cache_bytes"]);
+        if w["sweepable"] == true {
+            g.3 += 1;
+            g.4 += n(&w["bytes"]);
+        }
+    }
+    let mut folders: Vec<Value> = groups
+        .into_iter()
+        .map(|(folder, (count, bytes, cache, sc, sb))| {
+            json!({
+                "folder": folder, "count": count, "bytes": bytes,
+                "size": mulchie_core::human_bytes(bytes),
+                "cache_bytes": cache, "sweepable": sc, "sweepable_bytes": sb,
+            })
+        })
+        .collect();
+    folders.sort_by_key(|f| std::cmp::Reverse(n(&f["bytes"])));
+    let rows: Vec<Value> = wts
+        .iter()
+        .take(if all { usize::MAX } else { BREAKDOWN_WORKTREES })
+        .map(|w| {
+            json!({
+                "path": w["path"], "repo": w["repo_name"], "branch": w["branch"],
+                "size": mulchie_core::human_bytes(n(&w["bytes"])), "bytes": w["bytes"],
+                "cache_bytes": w["cache_bytes"], "idle_days": w["idle_days"],
+                "dirty_files": w["dirty_files"], "agent": w["agent"],
+                "in_use": w["in_use"], "sweepable": w["sweepable"],
+                "measured": w["measured"], "verdict": w["verdict"],
+            })
+        })
+        .collect();
+    json!({
+        "disk_free": st["snapshot"]["disk_free"],
+        "disk_total": st["snapshot"]["disk_total"],
+        "forecast": st["forecast"],
+        "scanning": st["scanning"],
+        "complete": map["complete"],
+        "at_unix": map["at_unix"],
+        "took_ms": map["took_ms"],
+        "home": map["home"],
+        "categories": map["categories"],
+        "worktrees": {
+            "count": wts.len(),
+            "bytes": map["worktree_bytes"],
+            "size": mulchie_core::human_bytes(n(&map["worktree_bytes"])),
+            "cache_bytes": wts.iter().map(|w| n(&w["cache_bytes"])).sum::<u64>(),
+            "sweepable_bytes": map["sweepable_bytes"],
+            "by_folder": folders,
+            "listed": rows.len(),
+            "largest": rows,
+        },
+        "next": if map["sweepable_bytes"].as_u64().unwrap_or(0) > 0 {
+            json!("plan_worktree_sweep")
+        } else {
+            Value::Null
+        },
+    })
 }

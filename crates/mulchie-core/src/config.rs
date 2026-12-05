@@ -34,6 +34,10 @@ pub struct Config {
     pub queue_hold_load_per_core: f32,
     pub worktree_idle_days: u64,
     pub worktree_target_stale_hours: u64,
+    /// An agent worktree with nothing to lose (clean, HEAD on a remote
+    /// branch, no process or Claude Code session in it) is swept after this
+    /// many quiet hours instead of `worktree_idle_days`.
+    pub worktree_pushed_hours: u64,
     pub auto_sweep_worktrees: bool,
     /// Ask `gh` (the user's own login) for the pull request of each clean,
     /// unused agent worktree's branch on a github.com repository: one merged
@@ -198,6 +202,7 @@ impl Default for Config {
             queue_hold_load_per_core: 4.0,
             worktree_idle_days: 10,
             worktree_target_stale_hours: 48,
+            worktree_pushed_hours: 36,
             auto_sweep_worktrees: false,
             worktree_pr_check: true,
             alert_below_gb: 50,
@@ -1262,6 +1267,9 @@ impl Config {
         }
         if self.worktree_target_stale_hours < 1 {
             e.push("worktree_target_stale_hours must be at least 1".into());
+        }
+        if self.worktree_pushed_hours < 1 {
+            e.push("worktree_pushed_hours must be at least 1".into());
         }
         if !(1..=1440).contains(&self.scan_interval_mins) {
             e.push("scan_interval_mins must be between 1 and 1440".into());

@@ -39,7 +39,7 @@ The API listens on `127.0.0.1` only, and Mulchie has no telemetry. The engine do
 
 ## What is a worktree "idle"?
 
-A worktree is idle when nothing outside `target/`, `node_modules/` and `.git/` has changed and no commit has been made for the configured number of days (`worktree_idle_days`, default 10). Folder timestamps are not used.
+A worktree is idle when nothing outside `target/`, `node_modules/` and `.git/` has changed, no commit, checkout or reset was made there (its `HEAD` and reflog), and no Claude Code session wrote its transcript for it, for the configured number of days (`worktree_idle_days`, default 10). Folder timestamps and the git index (which any `git status` rewrites) are not used. A clean agent worktree whose commits are all on the remote is swept after `worktree_pushed_hours` (default 36) instead.
 
 ## Does it work on Linux?
 

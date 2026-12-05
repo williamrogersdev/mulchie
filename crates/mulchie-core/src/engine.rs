@@ -1879,20 +1879,57 @@ impl Engine {
                 .get_or_insert_with(|| diskmap::ScanMemo::load(&self.paths, now))
                 .clone()
         } else {
-            diskmap::ScanMemo::default()
+            // A requested scan measures everything again, except the
+            // folders of the home directory: walking all of it is the
+            // periodic scan's job, and their sizes stay as it left them.
+            let mut fresh = diskmap::ScanMemo::default();
+            let saved = lock(&self.scan_memo)
+                .get_or_insert_with(|| diskmap::ScanMemo::load(&self.paths, now))
+                .stores
+                .clone();
+            fresh.stores = saved
+                .into_iter()
+                .filter(|(p, _)| p.parent() == Some(self.paths.home.as_path()))
+                .collect();
+            fresh
         };
         let cwds = own_cwds(&*self.procs);
-        let (report, caches) =
-            reclaim::scan_with(&cfg, &self.paths, &cwds, now, &memo.caches, quiet);
-        lock(&self.state).scan = Some(Arc::new(report.clone()));
+        // Worktrees first, publishing as it goes: the list in a second, the
+        // verdicts (what a sweep may take) in minutes, sizes last. A partial
+        // map never replaces a complete one with fewer verdicts: until the
+        // first complete map, each partial one is shown.
+        let had_complete = lock(&self.state)
+            .diskmap
+            .as_ref()
+            .is_some_and(|m| m.complete);
+        let publish = |m: &DiskMap| {
+            if m.complete || !had_complete {
+                lock(&self.state).diskmap = Some(Arc::new(m.clone()));
+            }
+        };
+        // Build caches beside it, published as soon as they are measured.
+        let old_caches = std::mem::take(&mut memo.caches);
+        let (map, (report, caches)) = std::thread::scope(|s| {
+            let caches = s.spawn(|| {
+                let _bg = quiet.then(crate::measure::Background::enter);
+                let r = reclaim::scan_with(&cfg, &self.paths, &cwds, now, &old_caches, quiet);
+                lock(&self.state).scan = Some(Arc::new(r.0.clone()));
+                r
+            });
+            let map =
+                diskmap::scan_progress(&cfg, &self.paths, &cwds, now, &mut memo, quiet, &publish);
+            lock(&self.state).diskmap = Some(Arc::new(map.clone()));
+            let caches = caches
+                .join()
+                .unwrap_or_else(|_| (ScanReport::default(), Default::default()));
+            (map, caches)
+        });
+        drop(map);
         memo.caches = caches;
-        let map = diskmap::scan_with(&cfg, &self.paths, &cwds, now, &mut memo, quiet);
         // A memo that cannot be saved only costs the next engine a full walk.
         let _ = memo.save(&self.paths);
         *lock(&self.scan_memo) = Some(memo);
-        let mut st = lock(&self.state);
-        st.diskmap = Some(Arc::new(map));
-        st.scanning = false;
+        lock(&self.state).scanning = false;
         report
     }
 

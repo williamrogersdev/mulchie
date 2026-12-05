@@ -616,9 +616,20 @@ pub fn build(state: &Value, advice: &Value, origin: Origin) -> Value {
     pkg.sort_by_key(|c| std::cmp::Reverse(u(c, "bytes")));
     let pkg_bytes: u64 = pkg.iter().map(|c| u(c, "bytes")).sum();
     let scanned = !scan.is_null() || !map.is_null();
+    let home: Vec<Value> = map["home"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(TOP_ITEMS)
+        .map(|h| json!({ "path": h["path"], "size": sz(u(h, "bytes")), "what": h["what"], "safe": h["safe"] }))
+        .collect();
     let reclaimable = json!({
         "scanned": scanned,
+        // False while the first scan still runs: worktrees not reached yet
+        // are not counted, and sizes may be the last scan's.
+        "complete": map["complete"].as_bool().unwrap_or(false) && !scan.is_null(),
         "scanned_unix": scan["at_unix"],
+        "largest_home_folders": home,
         "total": sz(stale_bytes + idle_bytes + pkg_bytes),
         "total_bytes": stale_bytes + idle_bytes + pkg_bytes,
         "stale_build_caches": {
@@ -662,7 +673,7 @@ pub fn build(state: &Value, advice: &Value, origin: Origin) -> Value {
             id: "sweep_idle_worktrees",
             title: format!("Remove {} idle agent worktree(s)", idle.len()),
             reason: format!(
-                "Agent worktrees idle past the configured window, or clean with their branch merged. Branches are kept{}; nothing is lost.",
+                "Agent worktrees idle past the configured window, or clean with their branch merged or every commit pushed. Branches are kept{}; nothing is lost.",
                 if dirty > 0 { format!(", and {dirty} uncommitted file(s) are saved as a patch first") } else { String::new() }
             ),
             gain_bytes: Some(idle_bytes),

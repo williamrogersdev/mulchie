@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 pub struct Measure {
     /// Allocated bytes of everything that is not a directory.
     pub bytes: u64,
+    /// The part of `bytes` inside [`KNOWN_CACHE_DIRS`] (`node_modules`,
+    /// `target`, …) below the root: what the next install or build makes
+    /// again.
+    pub cache_bytes: u64,
     /// Newest modification time (unix seconds) of a file outside `.git` and
     /// the [`KNOWN_CACHE_DIRS`]; 0 when there is none.
     pub newest: u64,
@@ -33,36 +37,76 @@ pub fn dir_size(path: &Path) -> u64 {
 /// entries outside caches and `.git` after which `complete` is false; the
 /// size is exact either way.
 pub fn measure_tree(root: &Path, budget: usize) -> Measure {
+    #[derive(Clone, Copy, PartialEq)]
+    enum In {
+        Tree,
+        Cache,
+        Git,
+    }
     let mut m = Measure {
         complete: true,
         ..Measure::default()
     };
     let mut seen = 0usize;
-    // (directory, whether it is inside a cache directory or `.git`)
-    let mut stack: Vec<(PathBuf, bool)> = vec![(root.to_path_buf(), false)];
+    let mut stack: Vec<(PathBuf, In)> = vec![(root.to_path_buf(), In::Tree)];
     let mut first = true;
     while let Some((dir, inside)) = stack.pop() {
         // Only the root may be a link (a store kept on another volume).
         let follow = std::mem::take(&mut first);
         let _ = list(&dir, follow, &mut |e: Entry<'_>| {
-            let skip = inside || e.name == ".git" || KNOWN_CACHE_DIRS.iter().any(|k| e.name == *k);
-            if !skip {
+            let here = match inside {
+                In::Tree if e.name == ".git" => In::Git,
+                In::Tree if KNOWN_CACHE_DIRS.iter().any(|k| e.name == *k) => In::Cache,
+                other => other,
+            };
+            if here == In::Tree {
                 seen += 1;
                 if seen > budget {
                     m.complete = false;
                 }
             }
             if e.is_dir {
-                stack.push((dir.join(e.name), skip));
+                stack.push((dir.join(e.name), here));
             } else {
                 m.bytes += e.alloc;
-                if !skip {
-                    m.newest = m.newest.max(e.mtime);
+                match here {
+                    In::Tree => m.newest = m.newest.max(e.mtime),
+                    In::Cache => m.cache_bytes += e.alloc,
+                    In::Git => {}
                 }
             }
         });
     }
     m
+}
+
+/// Newest modification time of a file under `root` outside `.git` and the
+/// [`KNOWN_CACHE_DIRS`], which are not entered, and whether the walk
+/// finished within `budget` entries. Much cheaper than [`measure_tree`] on
+/// a worktree whose `node_modules` holds most of its files.
+pub fn newest_tree(root: &Path, budget: usize) -> (u64, bool) {
+    let mut newest = 0u64;
+    let mut seen = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    let mut first = true;
+    while let Some(dir) = stack.pop() {
+        let follow = std::mem::take(&mut first);
+        let _ = list(&dir, follow, &mut |e: Entry<'_>| {
+            if e.name == ".git" || KNOWN_CACHE_DIRS.iter().any(|k| e.name == *k) {
+                return;
+            }
+            seen += 1;
+            if e.is_dir {
+                stack.push(dir.join(e.name));
+            } else {
+                newest = newest.max(e.mtime);
+            }
+        });
+        if seen > budget {
+            return (newest, false);
+        }
+    }
+    (newest, true)
 }
 
 /// One directory entry.
@@ -431,6 +475,22 @@ mod tests {
         std::fs::create_dir_all(only.path().join("node_modules/a/b")).unwrap();
         std::fs::write(only.path().join("node_modules/a/b/c"), b"x").unwrap();
         assert!(measure_tree(only.path(), 0).complete);
+    }
+
+    #[test]
+    fn caches_are_counted_apart_and_the_cheap_walk_skips_them() {
+        let tmp = tree();
+        let m = measure_tree(tmp.path(), usize::MAX);
+        // node_modules is a cache; .git is not.
+        assert_eq!(m.cache_bytes, dir_size(&tmp.path().join("node_modules")));
+        assert!(m.cache_bytes >= 200_000 && m.cache_bytes < m.bytes);
+        // The cheap walk finds the same newest file without entering caches.
+        assert_eq!(newest_tree(tmp.path(), usize::MAX), (m.newest, true));
+        let only = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(only.path().join("node_modules/a")).unwrap();
+        std::fs::write(only.path().join("node_modules/a/c"), b"x").unwrap();
+        assert_eq!(newest_tree(only.path(), 0), (0, true));
+        assert!(!newest_tree(tmp.path(), 10).1);
     }
 
     /// `MULCHIE_BENCH_DIR=<a big folder> cargo test -p mulchie-core --release

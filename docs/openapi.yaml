@@ -1879,6 +1879,7 @@ components:
         regressions: { type: integer, description: Times it came back after being resolved }
         active: { type: boolean, description: A finding for it is current now }
         finding_id: { type: string, description: The latest finding's id }
+        auto_resolved: { type: boolean, description: "Resolved by Mulchie after a day with no finding, not by the user; present only when true" }
     Finding:
       type: object
       required: [id, kind, severity, title, why, evidence, suggested, first_seen_unix, last_seen_unix, dismissed]
