@@ -44,7 +44,7 @@ mulchie mcp config
 
 MCP lets an agent ask Mulchie. To have Mulchie hear from the agent as well (session start, before and after shell commands) and to run guard rules, install [hooks](/docs/hooks/) too. They are separate: hooks use `mulchie hooks install`.
 
-The dashboard's **Agent API** page has the same commands and a block of text to paste into `AGENTS.md` or `CLAUDE.md`.
+The dashboard's **Settings › Connect agents** page has the same commands and a block of text to paste into `AGENTS.md` or `CLAUDE.md`.
 
 ## Read-only mode
 

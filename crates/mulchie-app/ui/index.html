@@ -13,7 +13,7 @@
     <div class="health" id="pHealth"><span class="dot"></span><span>—</span></div>
     <div class="mode" id="pMode"></div>
     <button class="btn sm upd" id="pUpdate" hidden></button>
-    <button class="btn sm" data-open="overview" title="Open the dashboard">Dashboard</button>
+    <button class="btn sm" data-open="home" title="Open the dashboard">Dashboard</button>
   </div>
   <div class="pb" id="pBody">
     <div class="notices" id="pNotices"></div>
@@ -25,7 +25,7 @@
     <div id="pLim" class="more"></div>
   </div>
   <div class="pf">
-    <button class="btn" data-open="sessions">Sessions</button>
+    <button class="btn" data-open="home">Agents</button>
     <button class="btn" data-open="disk">Disk</button>
     <span class="sp"></span>
     <button class="btn" id="pQuit" title="Quit Mulchie">Quit Mulchie</button>
@@ -33,61 +33,49 @@
 </div>
 
 <div id="dash">
-  <nav data-tauri-drag-region>
-    <div class="brand"><svg viewBox="0 0 24 24" fill="none"><path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14Z" fill="#79c37d"/><path d="M5 19 13 11" stroke="#0c0e0f" stroke-width="1.6" stroke-linecap="round"/></svg>Mulchie</div>
-    <a role="button" tabindex="0" data-v="overview">Overview</a>
-    <a role="button" tabindex="0" data-v="sessions"><span class="nl"><span class="kt-g session" aria-hidden="true"></span>Sessions</span> <span class="count" id="nSess"></span></a>
-    <a role="button" tabindex="0" data-v="apps"><span class="nl"><span class="kt-g app" aria-hidden="true"></span>Apps</span> <span class="count" id="nApps"></span></a>
-    <a role="button" tabindex="0" data-v="workspaces"><span class="nl"><span class="kt-g workspace" aria-hidden="true"></span>Workspaces</span> <span class="count" id="nWs"></span></a>
-    <a role="button" tabindex="0" data-v="processes"><span class="nl"><span class="kt-g process" aria-hidden="true"></span>Processes</span> <span class="count" id="nProc"></span></a>
-    <a role="button" tabindex="0" data-v="disk">Disk <span class="count" id="nDisk"></span></a>
-    <a role="button" tabindex="0" data-v="activity">Activity <span class="count" id="nAct"></span></a>
-    <a role="button" tabindex="0" data-v="issues">Issues <span class="count" id="nIssues"></span></a>
-    <a role="button" tabindex="0" data-v="performance">Performance <span class="count" id="nPerf"></span></a>
-    <a role="button" tabindex="0" data-v="agents">Agent API</a>
-    <a role="button" tabindex="0" data-v="settings">Settings</a>
-    <div class="grow"></div>
-    <div class="foot"><div id="ver"></div><div id="scanInfo"></div></div>
-  </nav>
-  <main>
-    <div class="topbar" data-tauri-drag-region>
-      <div class="health" id="tHealth"><span class="dot"></span><span>—</span></div>
-      <div class="k click" role="button" tabindex="0" data-d="cpu" data-dk="" title="What is using the CPU"><span>cpu</span><b id="tCpu">—</b></div>
-      <div class="k"><span>load</span><b id="tLoad">—</b></div>
-      <div class="k click" role="button" tabindex="0" data-d="mem" data-dk="" title="What is using memory"><span>mem</span><b id="tMem">—</b></div>
-      <div class="k click" role="button" tabindex="0" data-d="swap" data-dk="" title="What is holding swap"><span>swap</span><b id="tSwap">—</b></div>
-      <div class="k"><span>disk</span><b id="tDisk">—</b></div>
-      <div class="k"><span>io</span><b id="tIo">—</b></div>
-      <div class="k"><span>slots</span><b id="tSlots">—</b></div>
-      <div class="sp"></div>
-      <button class="btn sm upd" id="tUpdate" hidden></button>
-      <div class="mode" id="tMode"></div>
-      <div class="k dim mono" id="tTime"></div>
+  <header class="top" data-tauri-drag-region>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14Z" fill="#79c37d"/><path d="M5 19 13 11" stroke="#0c0e0f" stroke-width="1.6" stroke-linecap="round"/></svg>Mulchie</div>
+    <nav aria-label="Main">
+      <a role="button" tabindex="0" data-v="home">Agents <span class="count" id="nSess"></span></a>
+      <a role="button" tabindex="0" data-v="disk">Disk <span class="count" id="nDisk"></span></a>
+      <a role="button" tabindex="0" data-v="activity">History <span class="count" id="nIssues"></span></a>
+      <a role="button" tabindex="0" data-v="settings">Settings</a>
+    </nav>
+    <div class="sp"></div>
+    <div class="machine">
+      <div class="health" id="tHealth" title="Overall health"><span class="dot"></span><span>—</span></div>
+      <div class="k click" role="button" tabindex="0" data-d="cpu" data-dk="" title="What is using the CPU"><span>CPU</span><b id="tCpu">—</b></div>
+      <div class="k click" role="button" tabindex="0" data-d="mem" data-dk="" title="What is using memory"><span>Memory</span><b id="tMem">—</b></div>
+      <div class="k click" role="button" tabindex="0" data-go="disk" title="Disk"><span>Disk</span><b id="tDisk">—</b></div>
+      <div class="k click" role="button" tabindex="0" data-d="agents" data-dk="" title="The build queue"><span>Builds</span><b id="tSlots">—</b></div>
     </div>
+    <button class="btn sm upd" id="tUpdate" hidden></button>
+  </header>
+  <main>
+    <div class="subnav" id="subnav"></div>
     <div class="notices" id="dNotices"></div>
 
-    <section class="view" id="v-overview">
-      <div class="ovhead"><p class="headline" id="oHead"></p><button class="btn sm" id="copyOverview" title="Copy a summary of what is shown, for pasting to an agent">Copy for agent</button></div>
-      <div class="grid g4" id="kpis"></div>
-      <div class="card" style="margin-top:10px"><div class="chead"><h3>Needs attention</h3><span class="dim c-md">each with how long it has been so, and what resolves it</span></div><div id="findings"></div></div>
-      <div class="grid g2" style="margin-top:10px">
-        <div class="card"><div class="chead"><h3>Using CPU</h3><a class="lnk" role="button" tabindex="0" data-d="cpu" data-dk="">All →</a></div><div class="cbars" id="oCpuTop"></div></div>
-        <div class="card"><div class="chead"><h3>Using memory</h3><a class="lnk" role="button" tabindex="0" data-d="mem" data-dk="">All →</a></div><div class="cbars" id="oMemTop"></div></div>
-      </div>
-      <div class="grid g2" style="margin-top:10px">
-        <div class="card"><div class="chead"><h3>Busiest sessions</h3><a class="lnk" role="button" tabindex="0" data-go="sessions">All →</a></div><div id="oSessTop"></div></div>
-        <div class="card"><div class="chead"><h3>Holding swap</h3><a class="lnk" role="button" tabindex="0" data-d="swap" data-dk="">All →</a></div><div id="oSwapTop"></div></div>
-      </div>
-      <div class="grid g2" style="margin-top:10px">
-        <div class="card"><div class="chead"><h3>CPU and load</h3><div class="legend" id="lgCpu"></div></div><div class="chart" id="chCpu"></div></div>
-        <div class="card"><div class="chead"><h3>Memory and swap</h3><div class="legend" id="lgMem"></div></div><div class="chart" id="chMem"></div></div>
-        <div class="card"><div class="chead"><h3>Disk I/O</h3><div class="legend" id="lgIo"></div></div><div class="chart" id="chIo"></div></div>
-        <div class="card"><div class="chead"><h3>Disk free</h3><div class="legend" id="lgDisk"></div></div><div class="chart" id="chDisk"></div></div>
-      </div>
-      <div class="card" style="margin-top:10px"><h3>CPU by workspace</h3><div class="legend" id="lgWs" style="margin-bottom:6px"></div><div class="chart" id="chWs" style="height:170px"></div></div>
-      <div class="card" style="margin-top:10px">
-        <div class="chead"><h3>Usage by group</h3><span class="dim c-md">workspaces and apps, summed over every process</span></div>
-        <table id="groups"></table>
+    <section class="view" id="v-home">
+      <div class="home">
+        <div class="hmain">
+          <div class="hhead" id="hHead"></div>
+          <div class="toolbar">
+            <div class="pills" id="hSeg"><button data-hf="all"></button><button data-hf="active"></button><button data-hf="waiting"></button><button data-hf="idle"></button></div>
+            <div class="sp"></div>
+            <label class="muted"><input type="checkbox" id="hGroup" checked> Group by repo</label>
+            <button class="btn sm ghost" id="copyOverview" title="Copy a summary of the machine and its agents, for pasting to an agent">Copy for an agent</button>
+          </div>
+          <div class="alist" role="list" aria-label="Agents running now">
+            <div class="ahead"><div>Agent</div><div>State</div><div class="n">CPU</div><div class="n">Memory</div><div class="n c-md">Worktree</div><div></div></div>
+            <div id="hRows"></div>
+          </div>
+          <div class="hfoot">More detail: <a role="button" tabindex="0" data-go="sessions">all sessions, ended ones too</a> · <a role="button" tabindex="0" data-go="workspaces">workspaces</a> · <a role="button" tabindex="0" data-go="apps">apps</a> · <a role="button" tabindex="0" data-go="processes">processes</a></div>
+        </div>
+        <aside class="hside">
+          <section class="panel needs"><h2>Needs you</h2><p class="lede">What Mulchie cannot decide on its own.</p><div id="hNeeds"></div></section>
+          <section class="panel"><h2>Handled for you today</h2><div id="hDone"></div><a class="lnk" role="button" tabindex="0" data-go="activity">Full history</a></section>
+          <section class="panel"><h2>Agents use Mulchie directly</h2><p class="lede">Agents check the build queue, plan cleanups and report problems through Mulchie’s MCP server.</p><a class="lnk" role="button" tabindex="0" data-go="agents">Connect an agent</a></section>
+        </aside>
       </div>
     </section>
 

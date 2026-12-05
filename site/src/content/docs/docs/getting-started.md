@@ -32,7 +32,7 @@ Each checks the SHA-256 before it installs. Install the app or the CLI, not both
 1. Make sure `~/.local/bin` is on your `PATH`.
 2. Run `mulchie serve` to start the engine (see [Running headless](/docs/headless/)).
 
-If you installed the menu bar app, open it instead: an icon appears in the menu bar and the engine starts. Open the dashboard from the panel to see CPU, memory, disk and a breakdown by repo and worktree. If you installed it from the DMG rather than Homebrew, open **Agent API** in the dashboard and choose **Link mulchie into ~/.local/bin** to put the CLI on that path.
+If you installed the menu bar app, open it instead: an icon appears in the menu bar and the engine starts. Open the dashboard from the panel to see each agent on the machine, what it is doing and using, and what needs you. If you installed it from the DMG rather than Homebrew, open **Settings › Connect agents** in the dashboard and choose **Link mulchie into ~/.local/bin** to put the CLI on that path.
 
 ## Check your install
 
@@ -102,7 +102,7 @@ mulchie mcp install --client claude-code
 
 Other clients are `claude-desktop`, `cursor` and `codex`. Without `--client`, the command lists the agent apps it found and changes nothing. Add `--read-only` for an agent that should look and plan but not delete, signal or prune. Restart the agent app afterwards.
 
-See [MCP](/docs/mcp/) for the tools and how plans work. The dashboard under **Agent API** has the same commands and text to paste into `AGENTS.md` or `CLAUDE.md`.
+See [MCP](/docs/mcp/) for the tools and how plans work. The dashboard under **Settings › Connect agents** has the same commands and text to paste into `AGENTS.md` or `CLAUDE.md`.
 
 ## See what each agent is using
 

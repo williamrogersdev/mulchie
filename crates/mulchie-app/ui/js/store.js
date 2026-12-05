@@ -8,7 +8,7 @@ export const st = {
   S: null,
   // History samples, oldest first, at most HISTORY_MAX.
   H: [],
-  view: 'overview',
+  view: 'home',
   // {mode: engine|client|disconnected, port, engine_pid, detail, since_unix}
   conn: null,
   // Why the last state request failed, when it did.
@@ -25,6 +25,7 @@ export const st = {
     aSrc: '', cfgDirty: false,
     sSort: ['cpu_cores', -1], sIncAgent: false, limDirty: false,
     sSel: new Set(), sF: 'all',
+    hF: 'all', hGroup: true,
   },
 };
 

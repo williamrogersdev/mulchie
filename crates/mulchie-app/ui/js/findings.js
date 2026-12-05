@@ -127,7 +127,7 @@ export function findings() {
 }
 
 // Where a finding leads when its text is clicked: a detail or a view.
-const target = f => f.open ? `data-d="${esc(f.open[0])}" data-dk="${esc(f.open[1])}"` : `data-go="${esc(f.go || 'overview')}"`;
+const target = f => f.open ? `data-d="${esc(f.open[0])}" data-dk="${esc(f.open[1])}"` : `data-go="${esc(f.go || 'home')}"`;
 
 // `compact`: the tray panel's short list, at most that many (true: 3).
 // Each row says how long it has been so (`age`, or `since` as "for 3h").

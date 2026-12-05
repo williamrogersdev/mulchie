@@ -23,7 +23,7 @@ mulchie findings --kind runaway_cpu --json
 
 Severity is `info`, `low`, `medium` or `high`, most severe first. Each finding shows a one-sentence title, why it was raised, the evidence (process id, program path, working directory and the like), and next commands to try, such as `mulchie inspect <pid>` or a plan to quit the process. Command lines in the evidence have secrets redacted.
 
-Agents see the same findings through the MCP tools `list_findings` and `diagnose`. The dashboard lists them under **Needs attention**.
+Agents see the same findings through the MCP tools `list_findings` and `diagnose`. The dashboard lists them under **Needs you** on its Agents page.
 
 With an engine, the watch runs on the scan loop every `watch.interval_secs` seconds (default 60). Without one, `mulchie findings` looks at the processes once, and findings that need a time window (stale, runaway, growing memory, stopped) cannot appear because there is no history.
 
@@ -117,7 +117,7 @@ An update finding never installs anything. It names the command you can run.
 | `dev_server_slow_start` | A dev server's latest runs each took much longer than usual to start listening. The title says the command, the workspace and both times; the evidence names the commits in between and the sessions that made them. Only raised when the usual time is longer than the watch interval can resolve. See [Dev servers](#dev-servers). | low; medium at twice the usual time or more |
 | `dev_server_heavier` | A dev server's latest runs each settled at much more memory than usual. Same evidence as `dev_server_slow_start`. See [Dev servers](#dev-servers). | low; medium at twice the usual memory or more |
 
-The dashboard's **Performance** page shows the performance findings with their evidence, including each commit between the usual and the slow figures and the agent session that made it, and then short lists of recent build and test timings, endpoints from traces, dev server runs and production deploys. It reads the same data as `GET /v1/timings`, `/v1/otel`, `/v1/devservers`, `/v1/deploys` and `/v1/integrations`. The thresholds (`perf.*`) and the trace receiver (`otel.enabled`, `otel.port`) are under **Settings › Performance and traces**.
+The dashboard's **History › Performance** page shows the performance findings with their evidence, including each commit between the usual and the slow figures and the agent session that made it, and then short lists of recent build and test timings, endpoints from traces, dev server runs and production deploys. It reads the same data as `GET /v1/timings`, `/v1/otel`, `/v1/devservers`, `/v1/deploys` and `/v1/integrations`. The thresholds (`perf.*`) and the trace receiver (`otel.enabled`, `otel.port`) are under **Settings › Performance and traces**.
 
 ## Slower builds
 
@@ -180,7 +180,7 @@ A finding lasts as long as its cause: a finding about a process ends when the pr
 - Issues in agent worktrees are grouped by project: a worktree under `<repo>/.claude/worktrees/` counts as `<repo>`, one under another agent app's `worktrees` folder as that folder. The same leftover dev server in fifty short-lived worktrees is one issue; its workspace is the latest one it was seen in.
 - Issues are kept in `issues.json` in the config directory (readable only by you) for 90 days after they were last seen, at most 500. Only the engine that holds the lock writes it.
 
-`mulchie issues` lists them, `diagnose` names the ones that came back three times or more, and agents use `list_issues`. In the app, the dashboard's **Issues** page lists the unresolved ones (those a finding is about right now are marked), with a filter for open, regressed, resolved and ignored, and each row's title, kind, culprit, workspace, how often it occurred, when it was first and last seen and how many times it came back. **Resolve**, **Ignore** and **Reopen** change the record; if another engine holds the lock, the app says it cannot change issues from here. The count of issues that are current now is shown next to Issues in the sidebar, in the menu bar panel and in the menu bar icon's tooltip. An issue is a record: Mulchie never acts because of one.
+`mulchie issues` lists them, `diagnose` names the ones that came back three times or more, and agents use `list_issues`. In the app, the dashboard's **History › Recurring problems** page lists the unresolved ones (those a finding is about right now are marked), with a filter for open, regressed, resolved and ignored, and each row's title, kind, culprit, workspace, how often it occurred, when it was first and last seen and how many times it came back. **Resolve**, **Ignore** and **Reopen** change the record; if another engine holds the lock, the app says it cannot change issues from here. The count of issues that are current now is shown next to History in the dashboard header, in the menu bar panel and in the menu bar icon's tooltip. An issue is a record: Mulchie never acts because of one.
 
 ## Sending issues to Slack or a script
 

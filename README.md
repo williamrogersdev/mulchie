@@ -52,7 +52,7 @@ Full documentation is at [mulchie.com/docs](https://mulchie.com/docs/).
 
 ## Install
 
-**On a Mac, [download the app](https://mulchie.com/download/)** (a signed, notarized DMG), drag it to Applications and open it. That is the whole install: the app includes the `mulchie` command. To put that command on your `PATH`, choose **Agent API › Link mulchie into ~/.local/bin** in the dashboard. Or let Homebrew do both steps:
+**On a Mac, [download the app](https://mulchie.com/download/)** (a signed, notarized DMG), drag it to Applications and open it. That is the whole install: the app includes the `mulchie` command. To put that command on your `PATH`, choose **Settings › Connect agents › Link mulchie into ~/.local/bin** in the dashboard. Or let Homebrew do both steps:
 
 ```sh
 brew install --cask williamrogersdev/tap/mulchie
