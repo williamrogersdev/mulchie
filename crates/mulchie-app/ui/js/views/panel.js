@@ -88,7 +88,7 @@ export function renderPanel() {
     const nb = over.size, nu = S.updates?.available || 0, ni = S.issue_counts?.active || 0, more = Math.max(0, f.length - 3);
     const lnk = (attrs, cls, text) => `<a class="lnk" role="button" tabindex="0" ${attrs}><span class="${cls}">${text}</span></a>`;
     into($('#pLim')).html = [
-      more && lnk('data-open="overview"', 'warn', `${more} more to look at`),
+      more && lnk('data-open="home"', 'warn', `${more} more to look at`),
       nb && lnk('data-v="sessions"', 'bad', `${nb === 1 ? '1 session' : `${nb} sessions`} over a limit`),
       nu && lnk('data-d="findings" data-dk="update"', 'info', `${nu === 1 ? '1 update' : `${nu} updates`}`),
       ni && lnk('data-v="issues"', S.issue_counts.regressed ? 'bad' : 'warn', `${ni === 1 ? '1 active issue' : `${ni} active issues`}${S.issue_counts.regressed ? ` (${S.issue_counts.regressed} came back)` : ''}`),

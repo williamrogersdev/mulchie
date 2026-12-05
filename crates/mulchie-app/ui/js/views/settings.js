@@ -98,7 +98,7 @@ export function renderSettings(force) {
   setHtml($('#cfgNote'), notes(cfg, false));
   const dis = (w.dismissed || []).length;
   $('#form').innerHTML = CFG.map(f => field('cf_' + f[0], f, c[f[0]])).join('') +
-    `<h3 class="form-h">Watch</h3><div class="hint form-hint">Observations are checks for you to look at, not verdicts.${dis ? ` ${dis} dismissed observation(s) are kept in the file; show them again from Overview → All observations.` : ''}</div>` +
+    `<h3 class="form-h">Watch</h3><div class="hint form-hint">Observations are checks for you to look at, not verdicts.${dis ? ` ${dis} dismissed observation(s) are kept in the file; show them again from Agents → Needs you → All observations.` : ''}</div>` +
     WATCH.map(f => field('cw_' + f[0], f, w[f[0]])).join('');
   $('#form').querySelectorAll('input,textarea').forEach(el => { el.disabled = !editable; });
   $('#saveCfg').disabled = !editable;

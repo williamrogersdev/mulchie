@@ -1,4 +1,4 @@
-// The Agent API view: API, CLI, MCP and instructions for agents.
+// The Connect agents view (under Settings): API, CLI, MCP and instructions for agents.
 import { st } from '../store.js';
 import { invoke } from '../ipc.js';
 import { $, into, esc, tilde, th } from '../util.js';

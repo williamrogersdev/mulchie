@@ -4,6 +4,13 @@ All notable changes to Mulchie are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- App: the dashboard is rebuilt around the agents on the machine. It opens on **Agents**: one sentence on how the machine is doing, then every running agent with its repo, branch, state (working, building, waiting for a build slot, over a limit, idle), CPU, memory and worktree size, grouped by repo. Beside it, **Needs you** lists only what Mulchie cannot decide on its own, each with its one action, and **Handled for you today** says what Mulchie did by itself. The sidebar of eleven pages is now four places in a header (Agents, Disk, History, Settings) with the machine in four figures; sessions, workspaces, apps and processes are tabs under Agents, issues and performance under History, and connecting agents under Settings. The inspector opens only when something is picked. The Overview page, with its charts, is gone; old links to it open Agents.
+- App: `bun crates/mulchie-app/dev/preview.ts` serves the dashboard in a browser against the running engine, read-only, for working on the UI without building the app.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

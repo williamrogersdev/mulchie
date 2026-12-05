@@ -4,7 +4,8 @@ import { st, hooks, MODE, HISTORY_MAX } from './store.js';
 import { $, $$, toast, setHome } from './util.js';
 import { modalOpen, dismissModal } from './dialogs.js';
 import { act } from './act.js';
-import { renderTop, renderOverview } from './views/overview.js';
+import { renderTop, renderSubnav } from './views/top.js';
+import { renderHome } from './views/home.js';
 import { renderProcs, procBulk } from './views/processes.js';
 import { renderWss } from './views/workspaces.js';
 import { renderApps } from './views/apps.js';
@@ -22,7 +23,7 @@ import { cpuSummary, memSummary, ranked, findConsumer } from './consumers.js';
 import { groupAction } from './signals.js';
 
 const POLL_MS = 3000;
-const VIEWS = ['overview', 'processes', 'workspaces', 'apps', 'sessions', 'disk', 'activity', 'issues', 'performance', 'agents', 'settings'];
+const VIEWS = ['home', 'processes', 'workspaces', 'apps', 'sessions', 'disk', 'activity', 'issues', 'performance', 'agents', 'settings'];
 const TEXT_KEYS = ['name', 'group', 'label', 'branch', 'repo_name', 'kind', 'agent', 'workspace'];
 
 document.body.classList.add(MODE === 'panel' ? 'panel' : 'dashboard');
@@ -32,7 +33,7 @@ function render() {
   renderTop();
   if (!st.S) return;
   const v = st.view;
-  if (v === 'overview') renderOverview();
+  if (v === 'home') renderHome();
   else if (v === 'processes') renderProcs();
   else if (v === 'workspaces') renderWss();
   else if (v === 'apps') renderApps();
@@ -85,7 +86,7 @@ async function refresh(force) {
           if (st.view === 'settings') renderSettings();
         }
         S.config = st.cfg.config;
-        const wantActs = MODE !== 'panel' && (st.view === 'activity' || NEEDS_ACTIONS.has(st.ui.detail?.type));
+        const wantActs = MODE !== 'panel' && (st.view === 'activity' || st.view === 'home' || NEEDS_ACTIONS.has(st.ui.detail?.type));
         if (wantActs && S.actions_rev !== st.actionsRev) {
           const a = await invoke('get_actions');
           st.actions = a.actions;
@@ -127,16 +128,18 @@ function go(v, opts = {}) {
   }
   if (v.startsWith('ws:')) return openDetail('ws', v.slice(3));
   if (v.startsWith('proc:')) { opts.group = v.slice(5); v = 'processes'; }
-  if (!VIEWS.includes(v)) v = 'overview';
+  // The Overview became the Agents home; old links still land there.
+  if (v === 'overview') v = 'home';
+  if (!VIEWS.includes(v)) v = 'home';
   const changed = st.view !== v;
   st.view = v;
-  $$('nav a').forEach(a => { a.classList.toggle('on', a.dataset.v === v); a.setAttribute('aria-current', a.dataset.v === v ? 'page' : 'false'); });
+  renderSubnav(v);
   $$('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
   if (opts.group != null) { $('#pFilter').value = opts.group; ui.pKind = ''; }
   $$('#kindSeg button').forEach(b => b.classList.toggle('on', b.dataset.k === ui.pKind));
   if (v === 'agents') st.integ = null;
   render();
-  if (changed && (v === 'activity' || v === 'settings')) refresh(true);
+  if (changed && (v === 'activity' || v === 'settings' || v === 'home')) refresh(true);
 }
 
 // Named actions for findings, the panel and the inspector.
@@ -202,7 +205,7 @@ function overviewCopy() {
   });
 }
 
-const SEL = '[data-psel],[data-wtsel],[data-bcsel],[data-ssel],[data-sbulk],#sSeg button,[data-all],[data-da],[data-run],[data-reveal],[data-term],[data-copy],[data-copy-token],[data-copy-el],[data-bulk],[data-v],[data-sort],[data-open],[data-go],[data-gproc],[data-k],[data-d],#wtSeg button,#bcSeg button,#aSeg button,#iSeg button,[data-issue],#showTok,#dClose,#dCopy,#copyOverview';
+const SEL = '[data-psel],[data-wtsel],[data-bcsel],[data-ssel],[data-sbulk],#sSeg button,[data-all],[data-da],[data-run],[data-reveal],[data-term],[data-copy],[data-copy-token],[data-copy-el],[data-bulk],[data-v],[data-sort],[data-open],[data-go],[data-gproc],[data-k],[data-d],#wtSeg button,#bcSeg button,#aSeg button,#iSeg button,#hSeg button,[data-issue],#showTok,#dClose,#dCopy,#copyOverview';
 
 document.addEventListener('click', async e => {
   const t = e.target.closest(SEL);
@@ -262,6 +265,7 @@ document.addEventListener('click', async e => {
   if (t.closest('#wtSeg')) { ui.wtF = d.f; return render(); }
   if (t.closest('#bcSeg')) { ui.bcF = d.f; return render(); }
   if (t.closest('#aSeg')) { ui.aSrc = d.s; return render(); }
+  if (t.closest('#hSeg')) { ui.hF = d.hf; return render(); }
   if (d.bulk) return procBulk(d.bulk);
 });
 
@@ -272,6 +276,7 @@ on('#aFilter', 'input', render);
 on('#sFilter', 'input', render);
 document.addEventListener('change', e => { if (e.target.id === 'sIncAgent') st.ui.sIncAgent = e.target.checked; });
 on('#pMine', 'change', render);
+on('#hGroup', 'change', e => { st.ui.hGroup = e.target.checked; render(); });
 on('#pClear', 'click', () => { st.ui.pSel.clear(); render(); });
 on('#wtClear', 'click', () => { st.ui.wtSel.clear(); render(); });
 on('#bcClear', 'click', () => { st.ui.bcSel.clear(); render(); });
@@ -302,7 +307,8 @@ document.addEventListener('keydown', e => {
   }
   if (MODE === 'panel') return;
   if ((e.metaKey || e.ctrlKey) && e.key === 'f' && st.view === 'processes') { e.preventDefault(); $('#pFilter').focus(); }
-  if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) { e.preventDefault(); go(VIEWS[+e.key - 1]); }
+  // ⌘1–⌘4: Agents, Disk, History, Settings.
+  if ((e.metaKey || e.ctrlKey) && /^[1-4]$/.test(e.key)) { e.preventDefault(); go(['home', 'disk', 'activity', 'settings'][+e.key - 1]); }
 });
 window.addEventListener('resize', () => { if (!modalOpen()) render(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
