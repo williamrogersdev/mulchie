@@ -4,6 +4,12 @@ All notable changes to Mulchie are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - Unreleased
+
+### Fixed
+
+- The app's update dialog showed the release's whole changelog as raw Markdown, a window taller than the screen. It now lists the first sentence of the first three changes and links the releases page for the rest.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
