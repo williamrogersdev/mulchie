@@ -163,6 +163,103 @@ fn open_releases() {
     .spawn();
 }
 
+/// How many changes the update dialog lists before pointing at the releases
+/// page.
+const NOTES_SHOWN: usize = 3;
+/// The longest a listed change may be, in characters.
+const NOTE_CHARS: usize = 90;
+
+/// Turns a release's Markdown notes into a few lines of plain text for the
+/// update dialog. A native dialog shows Markdown as raw text and has no scroll
+/// limit, so the full changelog made a window taller than the screen. This
+/// keeps the first sentence of the first few changes, without Markdown, and
+/// says how many more there are and where to read them.
+fn summarize_notes(body: &str) -> String {
+    // Each list item, with any wrapped lines joined onto it.
+    let mut items: Vec<String> = Vec::new();
+    let mut in_item = false;
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            items.push(rest.trim().to_string());
+            in_item = true;
+        } else if t.is_empty() || t.starts_with('#') {
+            in_item = false;
+        } else if in_item {
+            if let Some(last) = items.last_mut() {
+                last.push(' ');
+                last.push_str(t);
+            }
+        }
+    }
+    if items.is_empty() {
+        // No list: the first paragraph that is not a heading.
+        let para: Vec<&str> = body
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.starts_with('#'))
+            .take(1)
+            .collect();
+        return para.first().map(|p| shorten(&plain(p))).unwrap_or_default();
+    }
+    let mut out: Vec<String> = items
+        .iter()
+        .take(NOTES_SHOWN)
+        .map(|i| format!("• {}", shorten(&plain(i))))
+        .collect();
+    let more = items.len().saturating_sub(NOTES_SHOWN);
+    if more > 0 {
+        out.push(format!(
+            "…and {more} more change{}. Full notes: {RELEASES}",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    out.join("\n")
+}
+
+/// Markdown inline marks taken out: code spans, bold and italics, and links
+/// reduced to their text.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' | '*' => {}
+            '_' if out.is_empty()
+                || out.ends_with(' ')
+                || chars.peek().is_none_or(|n| *n == ' ') => {}
+            '[' => {
+                // [text](url) -> text
+                let text: String = chars.by_ref().take_while(|&c| c != ']').collect();
+                if chars.peek() == Some(&'(') {
+                    chars.by_ref().take_while(|&c| c != ')').for_each(drop);
+                }
+                out.push_str(&text);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first sentence, cut at a word to at most `NOTE_CHARS` characters.
+fn shorten(s: &str) -> String {
+    let first = match s.find(". ").or_else(|| s.find(": ")) {
+        Some(i) if s[..i].chars().count() >= 20 => &s[..i],
+        _ => s,
+    };
+    let first = first.trim_end_matches(['.', ':', ';', ',']);
+    if first.chars().count() <= NOTE_CHARS {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(NOTE_CHARS).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > NOTE_CHARS / 2 => &cut[..i],
+        _ => &cut,
+    };
+    format!("{}…", cut.trim_end_matches([',', ';', ':', '(', ' ']))
+}
+
 /// "Check for Updates…" from the app menu, the tray menu or the window's
 /// update button. One check at a time.
 pub fn check(app: AppHandle, engine_report: Option<serde_json::Value>) {
@@ -227,9 +324,9 @@ async fn run(app: &AppHandle) {
     let notes = update
         .body
         .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-        .map(|b| format!("\n\n{b}"))
+        .map(summarize_notes)
+        .filter(|n| !n.is_empty())
+        .map(|n| format!("\n\n{n}"))
         .unwrap_or_default();
     let go = ask(
         app,
@@ -258,5 +355,51 @@ async fn run(app: &AppHandle) {
             format!("{e}\n\nMulchie {current} keeps running. You can download the new version from {RELEASES}."),
             MessageDialogKind::Error,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOTES: &str = "### Added\n\n- `disk_bound_load`: a load far above the cores while the CPU has room (load 87 on 16 cores at 74% CPU, say) is now reported as a disk queue. Before, it said overloaded.\n- `spotlight_indexing`: Spotlight is busy.\n- Sweeps take a clean, unused agent worktree whose pull request was merged.\n- `POST /v1/process/plan` takes `pids`.\n\n### Fixed\n\n- The first disk scan could run for hours.\n";
+
+    #[test]
+    fn summary_lists_three_changes_without_markdown() {
+        let s = summarize_notes(NOTES);
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(lines.len(), 4, "{s}");
+        assert!(lines[0].starts_with("• disk_bound_load"), "{s}");
+        assert!(lines[1].starts_with("• spotlight_indexing"), "{s}");
+        assert!(lines[3].starts_with("…and 2 more changes."), "{s}");
+        assert!(lines[3].contains(RELEASES));
+        assert!(!s.contains('`') && !s.contains('#'), "{s}");
+        for l in &lines[..3] {
+            assert!(l.chars().count() <= NOTE_CHARS + 3, "{l}");
+        }
+    }
+
+    #[test]
+    fn summary_keeps_short_notes_whole() {
+        assert_eq!(summarize_notes("- Fixed a crash.\n"), "• Fixed a crash");
+        assert_eq!(summarize_notes("  \n"), "");
+        assert_eq!(
+            summarize_notes("## 0.4.1\n\nA small fix for [the tray](https://x.y)."),
+            "A small fix for the tray"
+        );
+    }
+
+    #[test]
+    fn summary_joins_wrapped_items() {
+        let s = summarize_notes("- First line of a change\n  that wraps onto two lines.\n");
+        assert_eq!(s, "• First line of a change that wraps onto two lines");
+    }
+
+    #[test]
+    fn plain_keeps_snake_case() {
+        assert_eq!(
+            plain("`fsmonitor_sprawl` and **bold** _it_"),
+            "fsmonitor_sprawl and bold it"
+        );
     }
 }
